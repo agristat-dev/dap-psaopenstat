@@ -30,6 +30,13 @@ _PATH_PREFIXES = (
     "2E/FS",
     "2E/LP/PDN",
     "2M/NFG",
+    "2B/AA/SU",
+    "2B/AA/AFIS",
+    "2L/IMT/PCG",
+    "2L/IMT/FOB",
+    "2L/IMT/CIF",
+    "2L/IMT/QTY",
+    "2L/IMT/GKE",
 )
 
 _meta_cache: dict[str, dict[str, Any]] = {}
