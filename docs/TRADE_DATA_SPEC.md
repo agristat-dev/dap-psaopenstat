@@ -2,17 +2,18 @@
 
 This document records discovery for **import and export dashboards** under **Marketing & Trade**. Machine-readable constants live in [`data/trade_source.json`](../data/trade_source.json) and [`scraping/trade_tables.py`](../scraping/trade_tables.py). Full BetterGov/OpenSTAT metadata for 93 matched datasets is in [`trade_phase0_discovery.json`](trade_phase0_discovery.json).
 
-## Recommended product shape (signed off in Phase 0)
+## Recommended product shape (signed off in Phase 0–1)
 
 | Topic | Decision |
 |--------|-----------|
-| Dashboards | **One** dashboard: `/dashboards/agri-trade` with **Import / Export** toggle |
-| MVP data | **Supply Utilization Accounts (SUA)** — metric tons, annual, by agricultural commodity |
-| Stretch | **IMT commodity group (PCG)** — partner country + FOB/CIF/quantity, annual 2000–2025 |
+| Dashboards | **Single** dashboard: `/dashboards/agri-trade` with **Import / Export** toggle |
+| Flow toggle | `import` · `export` (default import) |
+| Metric toggle | **Quantity (MT)** · **Value (USD)** · **Value (PHP)** |
+| Quantity | **SUA** (`SU Imports` / `UT Exports`, MT) + **IMT PCG** `Quantity` (partner level) |
+| Value USD | **IMT PCG** `FOB` item (imports and exports) |
+| Value PHP | **IMT PCG** `CIF` item on **imports** (exports may need monthly CIF/PHP in Phase 2) |
+| Partner country | **IMT PCG** annual 2000–2025 |
 | Later | Monthly IMT by year (`2L/IMT/FOB`, `CIF`, `QTY`, `GKE`) — one PX file per calendar year |
-| Geography | SUA = national only; partner charts from IMT |
-| Metrics v1 | Quantity (MT) from SUA |
-| Metrics v2 | USD (FOB/CIF) + quantity from IMT `Item` dimension |
 
 ## Data families
 
@@ -54,19 +55,22 @@ This document records discovery for **import and export dashboards** under **Mar
 | `crop_group` | Sector name (e.g. Fruits) |
 | `crop_subtype` | `Commodity` |
 | `year` | `Year` |
-| `volume_mt` | Value for import/export rows |
-| `partner_country` | `NULL` |
+| `volume_mt` | Value for import/export rows (metric tons) |
+| `value_usd` | `NULL` (SUA has no USD series) |
+| `value_php` | `NULL` |
+| `partner_country` | `Philippines` (national total) |
+| `data_family` | `sua_annual` |
 
-### 2. IMT commodity group — partner country (Phase 1b)
+### 2. IMT commodity group — partner country (Phase 1 values)
 
 | Path | Flow | Partner dimension | Measures (`Item`) |
 |------|------|-------------------|-------------------|
-| `2L/IMT/PCG/0012L4DGXA0` | Export | Country Of Destination | Gross Kilo, Quantity, FOB |
-| `2L/IMT/PCG/0022L4DGMA0` | Import | Country of Origin | Gross Kilo, Quantity, FOB, CIF |
+| `2L/IMT/PCG/0012L4DGXA0` | Export | Country Of Destination | Quantity, FOB |
+| `2L/IMT/PCG/0022L4DGMA0` | Import | Country of Origin | Quantity, FOB, CIF |
 
 **Period:** 2000–2025 (annual).
 
-**Use:** Top trading partners, broader commodity groups (e.g. Bananas Fresh, Tuna), USD values.
+**Long-table mapping:** `crop_group = Trade`, `crop_subtype = Commodity`, `partner_country` from country dimension; `volume_mt` ← Quantity, `value_usd` ← FOB, `value_php` ← CIF (imports).
 
 ### 3. Monthly IMT (Phase 2)
 
@@ -101,12 +105,34 @@ Use for KPI context alongside SUA trade volumes.
 4. PSA status codes (`..`, `a/`, `b/`) → store as null in SQLite.
 5. OpenSTAT path resolution: add prefixes `2B/AA/SU`, `2L/IMT` (see `scraping/openstat_px.py`).
 
-## Phase 1 entry checklist
+## Phase 1 — pipeline (implemented)
 
-- [ ] `scraping/fetch_trade.py` — pull SUA items for all 10 tables
-- [ ] `scraping/reshape_trade.py` — `trade_long.csv` / `trade.db`
-- [ ] Register `trade` in `app.py` `DATASETS`
+```bash
+python -m scraping.fetch_trade          # raw CSVs under data/raw/
+python -m scraping.fetch_trade --force  # re-download
+python -m scraping.fetch_trade --sua-only
+python -m scraping.reshape_trade        # data/trade_long.csv, data/trade.db
+```
+
+Long schema columns: `year`, `month`, `quarter`, `semester`, `flow`, `data_family`, `crop_group`, `crop_subtype`, `partner_country`, `is_aggregate`, `volume_mt`, `value_usd`, `value_php`.
+
+Annual SUA rows use `month = 0`, `partner_country = Philippines`, `data_family = sua_annual`.
+
+## Phase 2 — API (implemented)
+
+- `trade` registered in `app.py` `DATASETS`
+- Query params on trade routes: `flow`, `partner_country`, `data_family`, `metric` (`quantity_mt` | `value_usd` | `value_php`)
+- Endpoints:
+  - `GET /api/meta?dataset=trade`
+  - `GET /api/series?dataset=trade&flow=import&metric=value_usd&data_family=imt_pcg`
+  - `GET /api/kpis?dataset=trade&...`
+  - `GET /api/series-by-partner?dataset=trade&...`
+  - `GET /api/by-partner?dataset=trade&year=2022&limit=15`
+  - Browse: `GET /api/browse/init?dataset=trade` (filters + export)
+
+**Metric ↔ data family (dashboard Phase 3):** use `data_family=sua_annual` for national quantity (MT); `data_family=imt_pcg` for value USD/PHP and partner charts.
+
+## Phase 3+ checklist
+
 - [ ] `static/dashboards/agri-trade.html` + `DASHBOARD_CONFIG`
 - [ ] Catalog card under Marketing & Trade
-- [ ] `python -m scraping.pipeline` includes trade step
-- [ ] Extend `data/trade_source.json` with `fetched_at`, row counts (mirror `farmgate_source.json`)

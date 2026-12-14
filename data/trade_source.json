@@ -1,22 +1,36 @@
 {
-  "phase": 0,
+  "phase": 1,
   "generated_at": "2026-12-14T05:48:40.089955+00:00",
-  "status": "ready_for_phase_1",
+  "status": "pipeline_ready",
   "api_origin": "https://openstat.psa.gov.ph",
   "bettergov_search": "https://statistics.bettergov.ph/",
   "full_discovery_archive": "docs/trade_phase0_discovery.json",
   "product_decisions": {
     "dashboard_slug": "agri-trade",
-    "dashboard_model": "single_dashboard_with_flow_toggle",
+    "dashboard_model": "single_dashboard",
+    "flow_toggle": [
+      "import",
+      "export"
+    ],
     "default_flow": "import",
-    "metrics_v1": ["quantity_mt"],
-    "metrics_v2": ["value_usd", "quantity"],
+    "metric_toggle": [
+      "quantity_mt",
+      "value_usd",
+      "value_php"
+    ],
+    "default_metric": "quantity_mt",
+    "value_mapping": {
+      "value_usd": "IMT PCG Item FOB (USD); primary export value series",
+      "value_php": "IMT PCG Item CIF (PHP) on imports; export PHP via Phase 2 monthly tables if needed"
+    },
+    "quantity_source": "sua_annual (metric tons) and imt_pcg Item Quantity",
     "mvp_dataset": "sua_annual",
-    "stretch_dataset": "imt_pcg",
-    "partner_country_charts": "imt_pcg_or_monthly",
+    "value_dataset": "imt_pcg",
+    "partner_country_charts": "imt_pcg",
     "notes": [
-      "MVP uses Supply Utilization Accounts (SUA): agricultural commodities, annual metric tons, SU Imports and UT Exports.",
-      "Phase 1b adds IMT commodity-group tables for partner-country views (FOB/CIF and quantity).",
+      "One dashboard at /dashboards/agri-trade with Import / Export toggle (like farmgate establishment modes).",
+      "Metric toggle: Quantity (MT), Value (USD via FOB), Value (PHP via CIF on imports).",
+      "SUA supplies national agricultural commodity volumes only (no partner country).",
       "Monthly IMT PX files are split by calendar year; discovery lists 26+ paths under 2L/IMT/FOB, CIF, QTY, GKE."
     ]
   },
@@ -24,14 +38,22 @@
     {
       "description": "Rice SU Imports 2022 (metric tons)",
       "table": "2B/AA/SU/0012B5ESUA0",
-      "selection": { "Commodity": "Rice", "Year": "2022", "Item": "SU Imports" },
+      "selection": {
+        "Commodity": "Rice",
+        "Year": "2022",
+        "Item": "SU Imports"
+      },
       "expected_value_mt": 3862.6641742838,
       "probed_at": "2026-12-14"
     },
     {
       "description": "Rice UT Exports 2022",
       "table": "2B/AA/SU/0012B5ESUA0",
-      "selection": { "Commodity": "Rice", "Year": "2022", "Item": "UT Exports" },
+      "selection": {
+        "Commodity": "Rice",
+        "Year": "2022",
+        "Item": "UT Exports"
+      },
       "expected_value_mt": null,
       "status": "a/",
       "note": "PSA suppresses or marks not applicable when negligible"
@@ -43,13 +65,17 @@
       "label": "Supply Utilization Accounts",
       "openstat_folder": "2B/AA/SU",
       "update_frequency": "annual",
-      "next_update_note": "PSA Agricultural Accounts Division — typically Q3 following reference year",
+      "next_update_note": "PSA Agricultural Accounts Division \u2014 typically Q3 following reference year",
       "unit": "metric ton",
       "flow_items": {
         "import": "SU Imports",
         "export": "UT Exports"
       },
-      "dimensions": ["Commodity", "Year", "Item"],
+      "dimensions": [
+        "Commodity",
+        "Year",
+        "Item"
+      ],
       "geography": "Philippines (national only)",
       "tables": [
         {
@@ -121,7 +147,9 @@
         "year": "Year",
         "month": null,
         "volume_mt": "value when flow is import or export",
-        "area_ha": null
+        "value_usd": null,
+        "value_php": null,
+        "data_family": "sua_annual"
       }
     },
     {
@@ -152,8 +180,10 @@
         "crop_subtype": "Commodity",
         "partner_country": "country dimension",
         "year": "Year",
-        "volume_mt": "FOB USD or Quantity per Item filter",
-        "area_ha": "alternate measure when dual-metric enabled"
+        "volume_mt": "Item Quantity",
+        "value_usd": "Item FOB",
+        "value_php": "Item CIF (imports)",
+        "data_family": "imt_pcg"
       }
     }
   ],
@@ -171,15 +201,44 @@
   ],
   "known_gaps": [
     "SUA years in OpenSTAT metadata may lag; latest year per commodity should be read from live meta in Phase 1.",
-    "SUA has no partner country — top trading partners require IMT family.",
+    "SUA has no partner country \u2014 top trading partners require IMT family.",
     "IMT monthly tables require fetching one PX dataset per year (similar pagination strategy as farmgate).",
     "Commodity Code dimension sometimes empty in metadata until full table query; use AVI/AVE annual slices as fallback.",
-    "Values marked '..', 'a/', 'b/' are PSA confidentiality or not applicable — treat as null in reshape."
+    "Values marked '..', 'a/', 'b/' are PSA confidentiality or not applicable \u2014 treat as null in reshape."
   ],
   "phase_1_artifacts": {
     "fetch_module": "scraping/fetch_trade.py",
     "reshape_module": "scraping/reshape_trade.py",
-    "outputs": ["data/trade_long.csv", "data/trade.db", "data/trade_source.json"],
+    "outputs": [
+      "data/trade_long.csv",
+      "data/trade.db",
+      "data/raw/sua_*_obs.csv",
+      "data/raw/imt_pcg_*_obs.csv"
+    ],
     "constants_module": "scraping/trade_tables.py"
+  },
+  "fetched_at": "2026-12-14T06:47:02.456563+00:00",
+  "fetch_tables": [
+    {
+      "family": "imt_pcg",
+      "path": "2L/IMT/PCG/0012L4DGXA0",
+      "flow": "export",
+      "csv": "imt_pcg_export_obs.csv",
+      "observation_count": 1069744,
+      "skipped": false
+    },
+    {
+      "family": "imt_pcg",
+      "path": "2L/IMT/PCG/0022L4DGMA0",
+      "flow": "import",
+      "csv": "imt_pcg_import_obs.csv",
+      "observation_count": 1133028,
+      "skipped": false
+    }
+  ],
+  "long_row_count": 167626,
+  "long_rows_by_family": {
+    "imt_pcg": 162441,
+    "sua_annual": 5185
   }
 }

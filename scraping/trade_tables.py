@@ -21,6 +21,8 @@ SUA_FLOW_ITEMS: dict[str, str] = {
 class TradeTableSpec(TypedDict, total=False):
     path: str
     sector: str
+    flow: str
+    partner_dim: str
     csv: str
     dimensions: list[str]
     unit: str
@@ -115,6 +117,8 @@ IMT_PCG_TABLES: list[TradeTableSpec] = [
     {
         "path": "2L/IMT/PCG/0012L4DGXA0",
         "sector": "Exports",
+        "flow": "export",
+        "partner_dim": "Country Of Destination",
         "csv": "imt_pcg_export_obs.csv",
         "dimensions": ["Commodity", "Country Of Destination", "Year", "Item"],
         "unit": "see Item (FOB USD, Quantity, Gross Kilo)",
@@ -123,12 +127,20 @@ IMT_PCG_TABLES: list[TradeTableSpec] = [
     {
         "path": "2L/IMT/PCG/0022L4DGMA0",
         "sector": "Imports",
+        "flow": "import",
+        "partner_dim": "Country of Origin",
         "csv": "imt_pcg_import_obs.csv",
         "dimensions": ["Commodity", "Country of Origin", "Year", "Item"],
         "unit": "see Item (FOB, CIF, Quantity, Gross Kilo)",
         "frequency": "annual",
     },
 ]
+
+# Raw Item labels to pull per flow (reshape maps FOB → value_usd, CIF → value_php).
+IMT_PCG_VALUE_ITEMS: dict[str, list[str]] = {
+    "export": ["Quantity", "FOB"],
+    "import": ["Quantity", "FOB", "CIF"],
+}
 
 # Monthly IMT tables are published one PX file per calendar year (FOB/CIF/QTY/GKE × import/export).
 IMT_MONTHLY_FAMILIES: dict[str, dict[str, Any]] = {
@@ -162,17 +174,19 @@ IMT_MONTHLY_FAMILIES: dict[str, dict[str, Any]] = {
     },
 }
 
-# Long-table field mapping (Phase 1 reshape_trade.py)
+# Long-table columns (Phase 1 reshape_trade.py)
 LONG_SCHEMA_FIELDS = [
     "year",
     "month",
     "quarter",
     "semester",
     "flow",
+    "data_family",
     "crop_group",
     "crop_subtype",
     "partner_country",
     "is_aggregate",
     "volume_mt",
-    "area_ha",
+    "value_usd",
+    "value_php",
 ]

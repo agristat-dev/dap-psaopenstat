@@ -24,6 +24,8 @@ Discovery for import/export dashboards is complete. Sources are **Supply Utiliza
 - Spec: [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md)
 - Table map: [data/trade_source.json](data/trade_source.json), [scraping/trade_tables.py](scraping/trade_tables.py)
 - Re-run discovery: `python scripts/probe_trade_datasets.py` (writes [docs/trade_phase0_discovery.json](docs/trade_phase0_discovery.json))
+- Phase 1 pipeline: `python -m scraping.fetch_trade` then `python -m scraping.reshape_trade`
+- Phase 2 API: `GET /api/meta?dataset=trade` (see [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md))
 
 ## Data
 
