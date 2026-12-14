@@ -15,7 +15,7 @@ Replica of the AgriStat landing page and commodity-production dashboards. The UI
 - Crops Farmgate Prices (Marketing & Trade)
 - Fisheries Farmgate Prices (Marketing & Trade)
 - Livestock and Poultry Farmgate Prices (Marketing & Trade)
-- Agricultural Import & Export (planned — see [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md))
+- Agricultural Commodity Trade ([`/dashboards/agri-trade`](static/dashboards/agri-trade.html) — see [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md))
 
 ## Agricultural trade (Phase 0)
 

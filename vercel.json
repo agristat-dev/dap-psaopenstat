@@ -20,6 +20,7 @@
     { "source": "/dashboards/farmgate-crops", "destination": "/dashboards/farmgate-crops.html" },
     { "source": "/dashboards/farmgate-fisheries", "destination": "/dashboards/farmgate-fisheries.html" },
     { "source": "/dashboards/farmgate-livestock", "destination": "/dashboards/farmgate-livestock.html" },
-    { "source": "/dashboards/farmgate", "destination": "/dashboards/farmgate-crops.html" }
+    { "source": "/dashboards/farmgate", "destination": "/dashboards/farmgate-crops.html" },
+    { "source": "/dashboards/agri-trade", "destination": "/dashboards/agri-trade.html" }
   ]
 }

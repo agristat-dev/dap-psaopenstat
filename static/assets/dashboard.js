@@ -177,6 +177,31 @@ function resolveDashboardConfig() {
       subtypes: [],
     };
   }
+  if (path.includes("/agri-trade")) {
+    return {
+      dataset: "trade",
+      tradeMode: true,
+      mode: "multiCrop",
+      slug: "agri-trade",
+      title: "Agricultural Commodity Trade Dashboard",
+      groupLabel: "Commodity",
+      groupNoun: "commodity",
+      groupPlural: "commodities",
+      groupAllLabel: "All commodities",
+      seriesSplit: "crop_subtype",
+      showAreaYield: false,
+      showShare: true,
+      valueMode: "sum",
+      periodGrain: "year",
+      defaultTradeFlow: "import",
+      defaultTradeMetric: "quantity_mt",
+      priorityCropTopN: 5,
+      defaultCrops: "all",
+      chartSeriesLimit: 12,
+      enableSmartAnalysis: true,
+      subtypes: [],
+    };
+  }
   if (path.includes("/farmgate-crops")) {
     return {
       dataset: "farmgate",
@@ -432,6 +457,242 @@ function isPriceMode() {
   return CONFIG.valueMode === "avg" || CONFIG.metric === "price";
 }
 
+function isTradeMode() {
+  return Boolean(CONFIG.tradeMode);
+}
+
+let tradeFlow = "import";
+let tradeMetric = "quantity_mt";
+let tradePartnerChart;
+
+function tradeFlowValue() {
+  const options = ["import", "export"];
+  return options.includes(tradeFlow) ? tradeFlow : CONFIG.defaultTradeFlow || "import";
+}
+
+function tradeMetricValue() {
+  const options = ["quantity_mt", "value_usd", "value_php"];
+  return options.includes(tradeMetric) ? tradeMetric : CONFIG.defaultTradeMetric || "quantity_mt";
+}
+
+function tradeDataFamily() {
+  return tradeMetricValue() === "quantity_mt" ? "sua_annual" : "imt_pcg";
+}
+
+function tradeExtraParams() {
+  return {
+    flow: [tradeFlowValue()],
+    metric: tradeMetricValue(),
+    data_family: [tradeDataFamily()],
+  };
+}
+
+function tradeMetricUnit() {
+  const key = tradeMetricValue();
+  if (key === "value_usd") return "USD";
+  if (key === "value_php") return "PHP";
+  return "MT";
+}
+
+function tradeMetricNoun() {
+  const key = tradeMetricValue();
+  if (key === "value_usd") return "trade value (USD)";
+  if (key === "value_php") return "trade value (PHP)";
+  return "trade volume";
+}
+
+function syncTradeMetricUi() {
+  const unit = tradeMetricUnit();
+  document.querySelectorAll(".cmp-metric-unit").forEach((el) => {
+    el.textContent = unit;
+  });
+  const kpiUnit = document.getElementById("kpiVolumeUnit");
+  if (kpiUnit) kpiUnit.textContent = unit;
+  const kpiLabel = document.getElementById("kpiVolumeLabel");
+  if (kpiLabel) {
+    kpiLabel.textContent =
+      tradeMetricValue() === "quantity_mt" ? "Trade volume" : "Trade value";
+  }
+  document.querySelectorAll("[data-trade-flow]").forEach((btn) => {
+    const active = btn.dataset.tradeFlow === tradeFlowValue();
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.querySelectorAll("[data-trade-metric]").forEach((btn) => {
+    const active = btn.dataset.tradeMetric === tradeMetricValue();
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  const partnerSub = document.getElementById("partnerChartSub");
+  if (partnerSub) {
+    partnerSub.textContent =
+      tradeDataFamily() === "imt_pcg"
+        ? "Latest selected year · partner countries (IMT commodity group)"
+        : "Partner view applies to value measures (IMT). Quantity uses national SUA totals.";
+  }
+}
+
+function bindTradeToggles() {
+  if (!isTradeMode()) return;
+  tradeFlow = CONFIG.defaultTradeFlow || "import";
+  tradeMetric = CONFIG.defaultTradeMetric || "quantity_mt";
+  syncTradeMetricUi();
+  document.querySelectorAll("[data-trade-flow]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tradeFlow = btn.dataset.tradeFlow || "import";
+      syncTradeMetricUi();
+      populateSpeciesOptions({ preserve: false });
+      refreshDashboard().catch((err) => console.error(err));
+    });
+  });
+  document.querySelectorAll("[data-trade-metric]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tradeMetric = btn.dataset.tradeMetric || "quantity_mt";
+      syncTradeMetricUi();
+      populateSpeciesOptions({ preserve: false });
+      refreshDashboard().catch((err) => console.error(err));
+    });
+  });
+}
+
+function hideTradeGeoFilters() {
+  ["quarter", "semester", "region", "province"].forEach((key) => {
+    document.querySelector(`[data-filter="${key}"]`)?.setAttribute("hidden", "");
+  });
+}
+
+function ensureTradePartnerChart() {
+  const canvas = document.getElementById("tradePartnerChart");
+  if (!canvas || tradePartnerChart) return;
+  tradePartnerChart = new Chart(canvas, {
+    type: "bar",
+    data: { labels: [], datasets: [{ label: "Trade", data: [], backgroundColor: "rgba(48, 94, 192, 0.72)" }] },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: {
+          ticks: {
+            callback: (v) => fmt.compact(v),
+          },
+        },
+      },
+    },
+  });
+}
+
+function renderTradePartnerChart(rows, year) {
+  ensureTradePartnerChart();
+  if (!tradePartnerChart) return;
+  const labels = (rows || []).map((r) => r.partner_country);
+  const values = (rows || []).map((r) => numericChartValue(r.volume_mt));
+  tradePartnerChart.data.labels = labels;
+  tradePartnerChart.data.datasets[0].data = values;
+  tradePartnerChart.data.datasets[0].label = `${tradeMetricNoun()} (${tradeMetricUnit()}) · ${year}`;
+  updateChart(tradePartnerChart);
+}
+
+async function refreshTradeDashboard() {
+  ensureCharts();
+  ensureTradePartnerChart();
+  syncTradeMetricUi();
+  const base = commonParams();
+  const { year_from, year_to } = getYearRange();
+  const seriesParams = { ...base, year_from: Math.max(yearBounds.min, year_from - 1) };
+  const partnerYear = year_to;
+  const partnerPromise =
+    tradeDataFamily() === "imt_pcg"
+      ? api(`/api/by-partner?${qs({ ...base, year: partnerYear, limit: 12 })}`)
+      : Promise.resolve({ rows: [] });
+
+  const [kpi, series, partners] = await Promise.all([
+    api(`/api/kpis?${qs(base)}`),
+    api(`/api/series?${qs(seriesParams)}`),
+    partnerPromise,
+  ]);
+
+  setCompactScore(els.kpiVolume, kpi.volume_mt_avg);
+  const nYears = kpi.year_count || year_to - year_from + 1;
+  if (els.kpiVolumeHint) {
+    els.kpiVolumeHint.textContent =
+      nYears === 1
+        ? `${year_from} · 1 year`
+        : `${year_from}–${year_to} · Average of ${fmt.number(nYears)} years`;
+  }
+
+  const cmp = kpi.comparison || {};
+  updateComparisonLabels(cmp);
+  setCompactScore(els.cmpVolume2025, cmp.volume_mt_to);
+  setCompactScore(els.cmpVolume2024, cmp.volume_mt_from);
+  const variance =
+    cmp.volume_mt_to != null && cmp.volume_mt_from != null
+      ? cmp.volume_mt_to - cmp.volume_mt_from
+      : null;
+  setSigned(els.cmpVariance, variance, { card: els.cmpVarianceCard });
+  setSigned(els.cmpGrowth, cmp.growth_rate_pct, {
+    asPercent: true,
+    card: els.cmpGrowthCard,
+  });
+
+  if (kpi.top_crop && els.priorityCropsTrack) {
+    renderPriorityCropCards([
+      {
+        crop_group: kpi.top_crop.crop_subtype,
+        volume_mt_avg: kpi.top_crop.volume_sum,
+        share_pct: kpi.top_crop.share_pct,
+      },
+    ]);
+  }
+
+  const points = (series.points || []).filter(
+    (p) => Number(p.year) >= year_from && Number(p.year) <= year_to
+  );
+  trendChart.data.labels = points.map((p) => p.year);
+  trendChart.data.datasets = [
+    {
+      label: `${tradeMetricNoun()} (${tradeMetricUnit()})`,
+      data: points.map((p) => numericChartValue(p.volume_mt)),
+      borderColor: "rgba(48, 94, 192, 1)",
+      backgroundColor: "rgba(48, 94, 192, 0.12)",
+      fill: true,
+      tension: 0.25,
+      ...brokenLineOptions(),
+    },
+  ];
+  updateChart(trendChart);
+  if (els.trendChartSub) {
+    els.trendChartSub.textContent = `${tradeFlowValue()} · ${tradeMetricNoun()} (${tradeMetricUnit()}) · ${year_from}–${year_to}`;
+  }
+
+  if (volumeGrowthChart && series.points) {
+    const growthLabels = [];
+    const growthValues = [];
+    const ordered = [...(series.points || [])].sort((a, b) => Number(a.year) - Number(b.year));
+    for (let i = 1; i < ordered.length; i += 1) {
+      const prev = numericChartValue(ordered[i - 1].volume_mt);
+      const cur = numericChartValue(ordered[i].volume_mt);
+      if (prev == null || cur == null || prev === 0) continue;
+      growthLabels.push(ordered[i].year);
+      growthValues.push(((cur - prev) / Math.abs(prev)) * 100);
+    }
+    volumeGrowthChart.data.labels = growthLabels;
+    volumeGrowthChart.data.datasets = [
+      {
+        label: "YoY growth %",
+        data: growthValues,
+        backgroundColor: growthValues.map((v) =>
+          v >= 0 ? "rgba(46, 125, 50, 0.75)" : "rgba(198, 40, 40, 0.75)"
+        ),
+      },
+    ];
+    updateChart(volumeGrowthChart);
+  }
+
+  renderTradePartnerChart(partners.rows || [], partnerYear);
+}
+
 function isQuarterGrain() {
   return CONFIG.periodGrain === "quarter";
 }
@@ -547,14 +808,22 @@ function showShareColumn() {
 }
 
 function metricUnit() {
+  if (isTradeMode()) return tradeMetricUnit();
   return CONFIG.metricUnit || (isPriceMode() ? "₱/kg" : "MT");
 }
 
 function metricNoun() {
+  if (isTradeMode()) return tradeMetricNoun();
   return CONFIG.metricNoun || (isPriceMode() ? "farmgate price" : "production volume");
 }
 
 function metricTitle() {
+  if (isTradeMode()) {
+    const key = tradeMetricValue();
+    if (key === "value_usd") return "Trade Value (USD)";
+    if (key === "value_php") return "Trade Value (PHP)";
+    return "Trade Volume";
+  }
   return CONFIG.metricTitle || (isPriceMode() ? "Farmgate Price" : "Production Volume");
 }
 
@@ -1230,6 +1499,22 @@ function bindRawTips() {
 }
 
 function cropParams() {
+  if (isTradeMode()) {
+    const selected = checkedValues(els.crop);
+    const total = checkboxCount(els.crop);
+    const params = {};
+    if (selected.length > 0 && total > 0 && selected.length < total) {
+      params.crop_subtype = selected;
+    }
+    if (els.subsector) {
+      const groups = checkedValues(els.subsector);
+      const gTotal = checkboxCount(els.subsector);
+      if (groups.length > 0 && gTotal > 0 && groups.length < gTotal) {
+        params.crop_group = groups;
+      }
+    }
+    return params;
+  }
   if (selectedFarmgateCommodity) {
     return { crop_group: [selectedFarmgateCommodity] };
   }
@@ -2050,6 +2335,9 @@ function commonParams(extra = {}) {
     ...cropParams(),
     ...extra,
   };
+  if (isTradeMode()) {
+    Object.assign(params, tradeExtraParams());
+  }
   if (IS_MULTI_CROP) {
     params.split_by = CONFIG.seriesSplit || "crop_group";
   }
@@ -2094,6 +2382,16 @@ function populateSpeciesOptions({ preserve = true } = {}) {
   const groups = [];
   const seen = new Set();
   for (const crop of cropMeta) {
+    if (isTradeMode()) {
+      if (tradeDataFamily() === "sua_annual" && crop.crop_group === "Trade") continue;
+      if (tradeDataFamily() === "imt_pcg" && crop.crop_group !== "Trade") continue;
+      if (selectedSubs.length && !selectedSubs.includes(crop.crop_group)) continue;
+      const name = crop.crop_subtype;
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      groups.push(name);
+      continue;
+    }
     if (selectedSubs.length && !selectedSubs.includes(crop.crop_subtype)) continue;
     const source = farmgateSourceValue();
     if (source && crop.crop_subtype !== source) continue;
@@ -4474,6 +4772,11 @@ async function loadMeta() {
   buildYearScale();
   setYearRange(yearBounds.min, defaultYearTo(), { silent: true });
 
+  if (isTradeMode()) {
+    hideTradeGeoFilters();
+    bindTradeToggles();
+  }
+
   let boardPromise = null;
   if (hasCommodityBoard() && !selectedFarmgateCommodity) {
     dashboardRefreshSeq += 1;
@@ -4487,15 +4790,36 @@ async function loadMeta() {
 
   if (IS_MULTI_CROP) {
     if (els.subsector) {
-      const subtypes = [...new Set((meta.crops || []).map((c) => c.crop_subtype).filter(Boolean))];
-      const preferred = ["Aquaculture", "Commercial", "Marine Municipal", "Inland Municipal"];
-      subtypes.sort((a, b) => {
-        const ia = preferred.indexOf(a);
-        const ib = preferred.indexOf(b);
-        if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-        return String(a).localeCompare(String(b));
-      });
+      let subtypes;
+      if (isTradeMode()) {
+        subtypes = [
+          ...new Set(
+            (meta.crops || [])
+              .filter((c) =>
+                tradeDataFamily() === "sua_annual"
+                  ? c.crop_group && c.crop_group !== "Trade"
+                  : c.crop_group === "Trade" || !c.crop_group
+              )
+              .map((c) => c.crop_group)
+              .filter(Boolean)
+          ),
+        ];
+      } else {
+        subtypes = [...new Set((meta.crops || []).map((c) => c.crop_subtype).filter(Boolean))];
+        const preferred = ["Aquaculture", "Commercial", "Marine Municipal", "Inland Municipal"];
+        subtypes.sort((a, b) => {
+          const ia = preferred.indexOf(a);
+          const ib = preferred.indexOf(b);
+          if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+          return String(a).localeCompare(String(b));
+        });
+      }
+      subtypes.sort((a, b) => String(a).localeCompare(String(b)));
       fillMultiSelectOptions(els.subsector, subtypes, { preserve: false, checkAll: true });
+      const sectorField = document.getElementById("tradeSectorField");
+      if (sectorField && isTradeMode() && subtypes.length > 1) {
+        sectorField.removeAttribute("hidden");
+      }
     }
     populateSpeciesOptions({ preserve: false });
   }
@@ -6892,6 +7216,10 @@ function renderPriorityCropCards(rows) {
 
 async function refreshDashboard() {
   const refreshSeq = ++dashboardRefreshSeq;
+  if (isTradeMode()) {
+    await refreshTradeDashboard();
+    return;
+  }
   if (hasCommodityBoard() && !selectedFarmgateCommodity) {
     await refreshFarmgateOverview();
     return;

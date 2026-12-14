@@ -132,7 +132,12 @@ Annual SUA rows use `month = 0`, `partner_country = Philippines`, `data_family =
 
 **Metric ↔ data family (dashboard Phase 3):** use `data_family=sua_annual` for national quantity (MT); `data_family=imt_pcg` for value USD/PHP and partner charts.
 
-## Phase 3+ checklist
+## Phase 3 — dashboard UI (implemented)
 
-- [ ] `static/dashboards/agri-trade.html` + `DASHBOARD_CONFIG`
-- [ ] Catalog card under Marketing & Trade
+- [`static/dashboards/agri-trade.html`](../static/dashboards/agri-trade.html) — Import / Export and Quantity · USD · PHP toggles
+- Shared charts via `static/assets/dashboard.js` (`tradeMode` + `refreshTradeDashboard`)
+- Catalog: Marketing & Trade gallery card + `/dashboards/agri-trade` rewrite in `vercel.json`
+
+## Phase 4+ checklist
+
+- [ ] Browse sidebar polish for trade-specific filters in `browse.js`
