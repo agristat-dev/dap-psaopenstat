@@ -18,7 +18,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/assets/styles.css?v=240" />
   <link rel="stylesheet" href="/assets/landing.css?v=76" />
-  <link rel="stylesheet" href="/assets/browse.css?v=47" />
+  <link rel="stylesheet" href="/assets/browse.css?v=64" />
 </head>
 <body class="browse-body">
   <a class="landing-skip-link" href="#main-content">Skip to main content</a>
@@ -258,6 +258,22 @@
                       <span>Excel</span>
                       <span class="browse-tool-spinner" id="browseDownloadExcelSpinner" hidden aria-hidden="true"></span>
                     </button>
+                    <button
+                      type="button"
+                      class="browse-tool-btn browse-tool-btn-labeled"
+                      id="browsePivotOpen"
+                      disabled
+                      aria-label="Create pivot table"
+                      title="Pivot table (current filters)"
+                    >
+                      <svg class="browse-tool-btn-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M3 3h8v8H3V3zm10 0h8v5h-8V3zM3 13h5v8H3v-8zm7 0h11v3H10v-3zm0 5h11v3H10v-3z"
+                        />
+                      </svg>
+                      <span>Pivot</span>
+                    </button>
                   </div>
                 </div>
                 <div
@@ -313,10 +329,137 @@
     </footer>
   </div>
 
+  <div
+    class="app-modal browse-pivot-modal"
+    id="browsePivotModal"
+    hidden
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="browsePivotTitle"
+  >
+    <div class="app-modal-backdrop" data-browse-pivot-dismiss="true"></div>
+    <div class="app-modal-panel app-modal-panel-analysis browse-pivot-panel">
+      <div class="app-modal-analysis-header">
+        <div>
+          <h2 class="app-modal-title" id="browsePivotTitle">Pivot table</h2>
+          <p class="app-modal-analysis-sub" id="browsePivotSubtitle">
+            Summarize filtered rows — uses the same filters as the table below
+          </p>
+        </div>
+        <button type="button" class="app-modal-close" data-browse-pivot-dismiss="true" aria-label="Close pivot table">
+          ×
+        </button>
+      </div>
+      <div class="app-modal-analysis-body browse-pivot-body">
+        <p class="browse-pivot-status" id="browsePivotStatus" role="status" aria-live="polite"></p>
+        <div class="browse-pivot-layout">
+          <div class="browse-pivot-config" aria-label="Pivot configuration">
+            <div class="browse-pivot-config-block">
+              <span class="browse-pivot-config-label">Row fields (first → nested)</span>
+              <div class="browse-pivot-add-row">
+                <select class="browse-pivot-field-select" id="browsePivotRowPick" aria-label="Field to add as row"></select>
+                <button type="button" class="browse-pivot-mini-btn" id="browsePivotRowAdd">Add</button>
+              </div>
+              <ul class="browse-pivot-field-list" id="browsePivotRowFields"></ul>
+            </div>
+            <div class="browse-pivot-config-block">
+              <span class="browse-pivot-config-label">Column fields (outer → inner)</span>
+              <div class="browse-pivot-add-row">
+                <select class="browse-pivot-field-select" id="browsePivotColPick" aria-label="Field to add as column"></select>
+                <button type="button" class="browse-pivot-mini-btn" id="browsePivotColAdd">Add</button>
+              </div>
+              <ul class="browse-pivot-field-list" id="browsePivotColFields"></ul>
+            </div>
+            <div class="browse-pivot-config-block browse-pivot-config-inline">
+              <label class="browse-pivot-config-label" for="browsePivotValueField">Values</label>
+              <select class="browse-pivot-field-select" id="browsePivotValueField"></select>
+            </div>
+            <div class="browse-pivot-config-block browse-pivot-config-inline">
+              <label class="browse-pivot-config-label" for="browsePivotAgg">Aggregation</label>
+              <select class="browse-pivot-field-select" id="browsePivotAgg">
+                <option value="sum">Sum</option>
+                <option value="avg">Average</option>
+                <option value="count">Count</option>
+                <option value="min">Minimum</option>
+                <option value="max">Maximum</option>
+              </select>
+            </div>
+            <p class="browse-pivot-hint" id="browsePivotHint"></p>
+          </div>
+          <div class="browse-pivot-preview" aria-live="polite">
+            <div class="browse-pivot-preview-empty" id="browsePivotEmpty">
+              Choose row/column fields, then generate a pivot from the filtered dataset.
+            </div>
+            <div class="browse-pivot-table-outer" id="browsePivotTableOuter" hidden>
+              <div class="browse-pivot-table-wrap">
+                <table class="browse-table browse-pivot-table" id="browsePivotTable">
+                  <thead id="browsePivotTableHead"></thead>
+                  <tbody id="browsePivotTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="browse-pivot-loading" id="browsePivotLoading" hidden role="status" aria-busy="true">
+              <span class="browse-loading-spinner" aria-hidden="true"></span>
+              <span>Loading filtered rows…</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="app-modal-analysis-footer browse-pivot-footer">
+        <div class="browse-pivot-downloads" role="group" aria-label="Download pivot">
+          <button
+            type="button"
+            class="app-modal-btn app-modal-btn-secondary browse-pivot-dl-btn"
+            id="browsePivotDownloadCsv"
+            disabled
+            aria-label="Download pivot as CSV"
+            title="Download pivot as CSV"
+          >
+            <svg class="browse-pivot-dl-btn-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm4 18H6V4h7v5h5v11zM8 12h8v1.5H8V12zm0 3h8v1.5H8V15z"
+              />
+            </svg>
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            class="app-modal-btn app-modal-btn-secondary browse-pivot-dl-btn browse-pivot-dl-btn-excel"
+            id="browsePivotDownloadExcel"
+            disabled
+            aria-label="Download pivot as Excel"
+            title="Download pivot as Excel (.xlsx)"
+          >
+            <svg class="browse-pivot-dl-btn-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-2h2v2zm0-4H7v-2h2v2zm0-4H7V7h2v2zm4 8h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V7h2v2zm4 8h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V7h2v2z"
+              />
+            </svg>
+            <span>Excel</span>
+          </button>
+        </div>
+        <button type="button" class="app-modal-btn app-modal-btn-secondary" data-browse-pivot-dismiss="true">
+          Close
+        </button>
+        <button
+          type="button"
+          class="app-modal-btn app-modal-btn-primary browse-pivot-generate-btn"
+          id="browsePivotGenerate"
+          aria-busy="false"
+        >
+          <span class="browse-pivot-generate-label" id="browsePivotGenerateLabel">Generate pivot</span>
+          <span class="browse-pivot-generate-spinner" id="browsePivotGenerateSpinner" hidden aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <script src="/assets/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" crossorigin="anonymous"></script>
   <script src="/assets/platform-notice.js?v=4"></script>
   <script src="/assets/landing.js?v=31"></script>
-  <script src="/assets/browse.js?v=47"></script>
+  <script src="/assets/browse.js?v=62"></script>
 </body>
 </html>

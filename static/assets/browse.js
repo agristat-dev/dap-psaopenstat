@@ -19,6 +19,23 @@
     unfilteredBootstrap: false,
   };
 
+  const pivot = {
+    loading: false,
+    rowFields: [],
+    colFields: [],
+    valueField: null,
+    agg: "sum",
+    csvRows: null,
+    result: null,
+    savedByDataset: new Map(),
+  };
+
+  const PIVOT_VALUE_SENTINEL = "__records__";
+  const PIVOT_EXPORT_MAX_ROWS = 250_000;
+  const PIVOT_MEASURE_COLUMNS = new Set(["volume_mt", "area_ha"]);
+
+  let pivotFetchController = null;
+
   const DATASETS_CACHE_KEY = "psa_browse_datasets_v1";
   const DATASETS_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -1096,6 +1113,7 @@
     els.tableHead.innerHTML = renderTableHeader(columns);
     renderTableBodyRows(columns, payload.rows || []);
     if (els.tableShell) els.tableShell.hidden = false;
+    syncBrowseExportUI();
   }
 
   function updatePagination() {
@@ -1360,6 +1378,880 @@
     }
   }
 
+  function browsePivotableColumns() {
+    return (state.columns || []).filter((col) => !BROWSE_HIDDEN_COLUMNS.has(col));
+  }
+
+  function browsePivotDimensionColumns() {
+    return browsePivotableColumns().filter((col) => !PIVOT_MEASURE_COLUMNS.has(col));
+  }
+
+  function escapePivotDataField(col) {
+    return String(col)
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "");
+  }
+
+  function defaultPivotValueField() {
+    const cols = browsePivotableColumns();
+    if (cols.includes("volume_mt")) return "volume_mt";
+    if (cols.includes("area_ha")) return "area_ha";
+    return PIVOT_VALUE_SENTINEL;
+  }
+
+  function pivotFieldTitle(col) {
+    if (col === PIVOT_VALUE_SENTINEL) return "Number of records";
+    return columnTitle(col, state.valueMode);
+  }
+
+  function pivotFieldsAvailable(axis) {
+    const assigned = axis === "row" ? pivot.rowFields : pivot.colFields;
+    return browsePivotDimensionColumns().filter((col) => !assigned.includes(col));
+  }
+
+  function pivotFieldKeyFromSelect(select) {
+    if (!select || select.disabled) return "";
+    const value = (select.value || "").trim();
+    const dims = browsePivotDimensionColumns();
+    if (value && dims.includes(value)) return value;
+    const option = select.selectedOptions?.[0] || select.options[select.selectedIndex];
+    const optValue = (option?.value || "").trim();
+    if (optValue && dims.includes(optValue)) return optValue;
+    return value;
+  }
+
+  function savePivotConfigForDataset() {
+    if (!state.datasetId) return;
+    pivot.savedByDataset.set(state.datasetId, {
+      rowFields: [...pivot.rowFields],
+      colFields: [...pivot.colFields],
+      valueField: pivot.valueField,
+      agg: pivot.agg,
+    });
+  }
+
+  function restorePivotConfigForDataset() {
+    const saved = state.datasetId ? pivot.savedByDataset.get(state.datasetId) : null;
+    const cols = browsePivotableColumns();
+    if (saved) {
+      pivot.rowFields = saved.rowFields.filter((f) => cols.includes(f));
+      pivot.colFields = saved.colFields.filter((f) => cols.includes(f));
+      pivot.valueField =
+        saved.valueField === PIVOT_VALUE_SENTINEL || cols.includes(saved.valueField)
+          ? saved.valueField
+          : defaultPivotValueField();
+      pivot.agg = saved.agg || "sum";
+    } else {
+      pivot.rowFields = cols.includes("region") ? ["region"] : cols.slice(0, 1);
+      pivot.colFields = cols.includes("year") ? ["year"] : cols.includes("quarter") ? ["quarter"] : [];
+      pivot.valueField = defaultPivotValueField();
+      pivot.agg = "sum";
+    }
+    if (!pivot.rowFields.length && !pivot.colFields.length && cols.length) {
+      pivot.rowFields = [cols[0]];
+    }
+  }
+
+  function setPivotStatus(message, isError = false) {
+    const el = els.pivotStatus;
+    if (!el) return;
+    el.textContent = message || "";
+    el.classList.toggle("is-error", Boolean(isError));
+  }
+
+  function syncPivotFieldPickers() {
+    const rowPick = els.pivotRowPick;
+    const colPick = els.pivotColPick;
+    const fill = (select, fields) => {
+      if (!select) return;
+      select.innerHTML = fields.length
+        ? fields
+            .map(
+              (col) =>
+                `<option value="${escapeHtml(col)}">${escapeHtml(pivotFieldTitle(col))}</option>`
+            )
+            .join("")
+        : `<option value="">No fields left</option>`;
+      select.disabled = !fields.length;
+    };
+    const rowAvailable = pivotFieldsAvailable("row");
+    const colAvailable = pivotFieldsAvailable("col");
+    fill(rowPick, rowAvailable);
+    fill(colPick, colAvailable);
+    if (rowPick && rowAvailable.length && !rowAvailable.includes(rowPick.value)) {
+      rowPick.value = rowAvailable[0];
+    }
+    if (colPick && colAvailable.length && !colAvailable.includes(colPick.value)) {
+      colPick.value = colAvailable[0];
+    }
+
+    const valueSel = els.pivotValueField;
+    if (valueSel) {
+      const valueCols = browsePivotableColumns().filter((c) => c === "volume_mt" || c === "area_ha");
+      const options = [
+        ...valueCols.map(
+          (col) => `<option value="${escapeAttr(col)}">${escapeHtml(pivotFieldTitle(col))}</option>`
+        ),
+        `<option value="${PIVOT_VALUE_SENTINEL}">Number of records</option>`,
+      ];
+      valueSel.innerHTML = options.join("");
+      if (pivot.valueField && [...valueCols, PIVOT_VALUE_SENTINEL].includes(pivot.valueField)) {
+        valueSel.value = pivot.valueField;
+      } else {
+        pivot.valueField = defaultPivotValueField();
+        valueSel.value = pivot.valueField;
+      }
+    }
+
+    if (els.pivotAgg) {
+      const countOnly = pivot.valueField === PIVOT_VALUE_SENTINEL;
+      els.pivotAgg.disabled = countOnly;
+      if (countOnly) pivot.agg = "count";
+      els.pivotAgg.value = pivot.agg;
+    }
+
+    if (els.pivotHint) {
+      const total = state.total || 0;
+      els.pivotHint.textContent = total
+        ? `${formatInt(total)} row${total === 1 ? "" : "s"} match current filters (export limit ${formatInt(
+            PIVOT_EXPORT_MAX_ROWS
+          )}).`
+        : "No rows match the current filters.";
+    }
+
+    renderPivotFieldLists();
+    if (els.pivotRowAdd) els.pivotRowAdd.disabled = !rowAvailable.length;
+    if (els.pivotColAdd) els.pivotColAdd.disabled = !colAvailable.length;
+    syncPivotActionUI();
+  }
+
+  function renderPivotFieldLists() {
+    const renderList = (listEl, fields, axis) => {
+      if (!listEl) return;
+      listEl.innerHTML = fields
+        .map((col, index) => {
+          const upDisabled = index === 0;
+          const downDisabled = index === fields.length - 1;
+          return `<li class="browse-pivot-field-chip" data-axis="${axis}" data-field="${escapeAttr(col)}">
+            <span class="browse-pivot-field-chip-label">${escapeHtml(pivotFieldTitle(col))}</span>
+            <button type="button" class="browse-pivot-chip-btn" data-pivot-move="up" title="Move up" ${
+              upDisabled ? "disabled" : ""
+            }>↑</button>
+            <button type="button" class="browse-pivot-chip-btn" data-pivot-move="down" title="Move down" ${
+              downDisabled ? "disabled" : ""
+            }>↓</button>
+            <button type="button" class="browse-pivot-chip-btn" data-pivot-remove title="Remove">×</button>
+          </li>`;
+        })
+        .join("");
+    };
+    renderList(els.pivotRowFields, pivot.rowFields, "row");
+    renderList(els.pivotColFields, pivot.colFields, "col");
+  }
+
+  function pivotMoveField(axis, col, direction) {
+    const list = axis === "row" ? pivot.rowFields : pivot.colFields;
+    const idx = list.indexOf(col);
+    if (idx < 0) return;
+    const next = direction === "up" ? idx - 1 : idx + 1;
+    if (next < 0 || next >= list.length) return;
+    const swap = list[next];
+    list[next] = list[idx];
+    list[idx] = swap;
+    savePivotConfigForDataset();
+    syncPivotFieldPickers();
+  }
+
+  function pivotRemoveField(axis, col) {
+    if (axis === "row") pivot.rowFields = pivot.rowFields.filter((f) => f !== col);
+    else pivot.colFields = pivot.colFields.filter((f) => f !== col);
+    savePivotConfigForDataset();
+    syncPivotFieldPickers();
+  }
+
+  function pivotAddField(axis, col) {
+    const key = (typeof col === "string" ? col : "").trim();
+    if (!key) {
+      setPivotStatus(`Choose a field to add to ${axis === "row" ? "rows" : "columns"}.`, true);
+      return;
+    }
+    if (!browsePivotDimensionColumns().includes(key)) {
+      setPivotStatus("Measure columns (volume, area) belong under Values, not row/column fields.", true);
+      return;
+    }
+    const target = axis === "row" ? pivot.rowFields : pivot.colFields;
+    const other = axis === "row" ? pivot.colFields : pivot.rowFields;
+    if (target.includes(key)) {
+      setPivotStatus("That field is already in this axis.", true);
+      return;
+    }
+    if (other.includes(key)) {
+      if (axis === "row") pivot.colFields = pivot.colFields.filter((f) => f !== key);
+      else pivot.rowFields = pivot.rowFields.filter((f) => f !== key);
+      setPivotStatus(`Moved ${pivotFieldTitle(key)} from ${axis === "row" ? "columns" : "rows"} to ${
+        axis === "row" ? "rows" : "columns"
+      }.`);
+    } else {
+      setPivotStatus("");
+    }
+    target.push(key);
+    savePivotConfigForDataset();
+    syncPivotFieldPickers();
+  }
+
+  function pivotChipField(chip) {
+    return chip?.getAttribute("data-field") || "";
+  }
+
+  function pivotPartLabel(field, part) {
+    return formatBrowseCellValue(field, part === "—" || part == null || part === "" ? null : part);
+  }
+
+  function buildPivotColumnHeaderModel(colKeys, colFields) {
+    const depth = colFields.length;
+    const sorted = [...colKeys].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!depth) {
+      return { rows: [], sorted, headerRowCount: 0, leafCount: sorted.length || 1 };
+    }
+    const rows = [];
+    for (let level = 0; level < depth; level++) {
+      const cells = [];
+      let i = 0;
+      while (i < sorted.length) {
+        const parts = sorted[i].split("\x1f");
+        const label = pivotPartLabel(colFields[level], parts[level]);
+        let span = 1;
+        while (i + span < sorted.length) {
+          const nextParts = sorted[i + span].split("\x1f");
+          let same = true;
+          for (let l = 0; l <= level; l++) {
+            if (parts[l] !== nextParts[l]) {
+              same = false;
+              break;
+            }
+          }
+          if (!same) break;
+          span += 1;
+        }
+        cells.push({ label, colspan: span });
+        i += span;
+      }
+      rows.push(cells);
+    }
+    return { rows, sorted, headerRowCount: depth, leafCount: sorted.length };
+  }
+
+  function syncPivotActionUI() {
+    const blocked = !state.datasetId || state.total === 0;
+    const busy = pivot.loading;
+    if (els.pivotGenerate) {
+      els.pivotGenerate.disabled = blocked || busy || (!pivot.rowFields.length && !pivot.colFields.length);
+      els.pivotGenerate.classList.toggle("is-busy", busy);
+      els.pivotGenerate.setAttribute("aria-busy", busy ? "true" : "false");
+      els.pivotGenerate.setAttribute("aria-label", busy ? "Generating pivot" : "Generate pivot");
+    }
+    if (els.pivotGenerateSpinner) els.pivotGenerateSpinner.hidden = !busy;
+    if (els.pivotGenerateLabel) {
+      els.pivotGenerateLabel.textContent = busy ? "Generating…" : "Generate pivot";
+    }
+    const pivotDownloadBlocked = !pivot.result || busy;
+    if (els.pivotDownloadCsv) els.pivotDownloadCsv.disabled = pivotDownloadBlocked;
+    if (els.pivotDownloadExcel) els.pivotDownloadExcel.disabled = pivotDownloadBlocked;
+    if (els.pivotLoading) els.pivotLoading.hidden = !busy;
+    if (busy) {
+      if (els.pivotEmpty) els.pivotEmpty.hidden = true;
+    }
+  }
+
+  function parsePivotNumeric(raw) {
+    if (raw == null || raw === "" || raw === "—") return null;
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    const n = Number(String(raw).replace(/,/g, ""));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function pivotCompositeKey(record, fields) {
+    if (!fields.length) return "";
+    return fields
+      .map((field) => {
+        const v = record[field];
+        if (v == null || v === "") return "—";
+        return String(v);
+      })
+      .join("\x1f");
+  }
+
+  function pivotDisplayKey(key, fields) {
+    if (!fields.length) return "Total";
+    const parts = key.split("\x1f");
+    return parts.map((part, idx) => formatBrowseCellValue(fields[idx], part === "—" ? null : part)).join(" · ");
+  }
+
+  function pivotCreateAccumulator(agg) {
+    if (agg === "count") return { count: 0, sum: 0, min: null, max: null };
+    return { count: 0, sum: 0, min: null, max: null };
+  }
+
+  function pivotAddToAccumulator(acc, value, agg) {
+    if (agg === "count") {
+      acc.count += 1;
+      return;
+    }
+    const n = parsePivotNumeric(value);
+    if (n == null) return;
+    acc.count += 1;
+    acc.sum += n;
+    if (acc.min == null || n < acc.min) acc.min = n;
+    if (acc.max == null || n > acc.max) acc.max = n;
+  }
+
+  function pivotFinalizeAccumulator(acc, agg) {
+    if (agg === "count") return acc.count;
+    if (!acc.count) return null;
+    if (agg === "sum") return acc.sum;
+    if (agg === "avg") return acc.sum / acc.count;
+    if (agg === "min") return acc.min;
+    if (agg === "max") return acc.max;
+    return null;
+  }
+
+  function buildPivotFromRows(rows) {
+    const rowFields = pivot.rowFields;
+    const colFields = pivot.colFields;
+    const valueField = pivot.valueField;
+    const agg = valueField === PIVOT_VALUE_SENTINEL ? "count" : pivot.agg;
+
+    const rowMap = new Map();
+    const colKeySet = new Set();
+
+    for (const record of rows) {
+      const rk = pivotCompositeKey(record, rowFields);
+      const ck = colFields.length ? pivotCompositeKey(record, colFields) : "";
+      colKeySet.add(ck);
+      if (!rowMap.has(rk)) rowMap.set(rk, new Map());
+      const colMap = rowMap.get(rk);
+      if (!colMap.has(ck)) colMap.set(ck, pivotCreateAccumulator(agg));
+      const measure =
+        valueField === PIVOT_VALUE_SENTINEL ? 1 : record[valueField];
+      pivotAddToAccumulator(colMap.get(ck), measure, agg);
+    }
+
+    const colHeader = buildPivotColumnHeaderModel([...colKeySet], colFields);
+    const colKeys = colHeader.sorted;
+    const rowKeys = [...rowMap.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    function rollupPivotValues(values) {
+      const vals = values.filter((v) => v != null);
+      if (!vals.length) return null;
+      const effectiveAgg = valueField === PIVOT_VALUE_SENTINEL ? "count" : agg;
+      if (effectiveAgg === "avg") return vals.reduce((s, v) => s + v, 0) / vals.length;
+      if (effectiveAgg === "min") return Math.min(...vals);
+      if (effectiveAgg === "max") return Math.max(...vals);
+      return vals.reduce((s, v) => s + v, 0);
+    }
+
+    const grid = rowKeys.map((rk) => {
+      const colMap = rowMap.get(rk);
+      const cells = colKeys.map((ck) =>
+        pivotFinalizeAccumulator(colMap.get(ck) || pivotCreateAccumulator(agg), agg)
+      );
+      const rowTotal = colKeys.length > 1 ? rollupPivotValues(cells) : cells[0] ?? null;
+      const rkParts = rk.split("\x1f");
+      return {
+        key: rk,
+        label: pivotDisplayKey(rk, rowFields),
+        parts: rowFields.map((field, idx) => pivotPartLabel(field, rkParts[idx])),
+        cells,
+        total: rowTotal,
+      };
+    });
+
+    const grandCells = colKeys.map((_, colIndex) =>
+      rollupPivotValues(grid.map((row) => row.cells[colIndex]))
+    );
+    const grandTotal = colKeys.length > 1 ? rollupPivotValues(grandCells) : grandCells[0] ?? null;
+
+    return {
+      rowFields,
+      colFields,
+      colKeys,
+      colLabels: colKeys.map((ck) => pivotDisplayKey(ck, colFields)),
+      colHeader,
+      rows: grid,
+      grandCells,
+      grandTotal,
+      agg,
+      valueLabel: pivotFieldTitle(valueField),
+    };
+  }
+
+  function formatPivotValue(value, agg) {
+    if (value == null) return "—";
+    if (agg === "count" || Number.isInteger(value)) return formatInt(value);
+    return formatBrowseNumber(value);
+  }
+
+  function syncPivotHeaderTierOffsets() {
+    const table = els.pivotTable;
+    if (!table) return;
+
+    const headRows = [...table.querySelectorAll("thead .browse-pivot-head-row")];
+    let top = 0;
+    headRows.forEach((row, idx) => {
+      table.style.setProperty(`--browse-pivot-head-tier-top-${idx}`, `${top}px`);
+      top += row.getBoundingClientRect().height;
+    });
+  }
+
+  function syncPivotStickyLayout() {
+    syncPivotHeaderTierOffsets();
+    syncPivotStickyColumnOffsets();
+  }
+
+  function syncPivotStickyColumnOffsets() {
+    const table = els.pivotTable;
+    if (!table) return;
+
+    const headerRow = table.querySelector("thead .browse-pivot-head-tier-0");
+    if (!headerRow) return;
+
+    const corners = [...headerRow.querySelectorAll(":scope > .browse-pivot-head-corner")];
+    let left = 0;
+    corners.forEach((cell, idx) => {
+      table.style.setProperty(`--browse-pivot-sticky-left-${idx}`, `${left}px`);
+      left += cell.getBoundingClientRect().width;
+    });
+
+    table.querySelectorAll(".browse-pivot-sticky-edge").forEach((el) => {
+      el.classList.remove("browse-pivot-sticky-edge");
+    });
+
+    const lastIdx = corners.length - 1;
+    if (lastIdx >= 0) {
+      corners[lastIdx]?.classList.add("browse-pivot-sticky-edge");
+      table.querySelectorAll(`.browse-pivot-row-dim-${lastIdx}`).forEach((el) => {
+        el.classList.add("browse-pivot-sticky-edge");
+      });
+      table
+        .querySelectorAll("tbody td.browse-pivot-row-label[colspan]")
+        .forEach((el) => el.classList.add("browse-pivot-sticky-edge"));
+      table
+        .querySelectorAll("tbody tr.browse-pivot-grand .browse-pivot-row-label")
+        .forEach((el) => el.classList.add("browse-pivot-sticky-edge"));
+    }
+  }
+
+  function syncPivotTableColgroup(rowColumnCount, valueColumnCount) {
+    const table = els.pivotTable;
+    if (!table || valueColumnCount < 1) return;
+    const rowCount = Math.max(1, rowColumnCount);
+    let colgroup = table.querySelector("colgroup");
+    if (!colgroup) {
+      colgroup = document.createElement("colgroup");
+      table.insertBefore(colgroup, table.firstChild);
+    }
+    const rowCols = Array.from({ length: rowCount }, () => {
+      const col = document.createElement("col");
+      col.className = "browse-pivot-col-row";
+      return col;
+    });
+    const valCols = Array.from({ length: valueColumnCount }, () => {
+      const col = document.createElement("col");
+      col.className = "browse-pivot-col-val";
+      return col;
+    });
+    colgroup.replaceChildren(...rowCols, ...valCols);
+  }
+
+  function renderPivotCornerHeader(rowFields, colHeaderRowCount) {
+    const rowCount = Math.max(1, rowFields.length);
+    const depth = Math.max(1, colHeaderRowCount);
+    if (!rowFields.length) {
+      return `<th scope="colgroup" class="browse-pivot-row-label browse-pivot-head-corner" rowspan="${depth}"><span class="browse-th-label">Rows</span></th>`;
+    }
+    if (rowFields.length === 1) {
+      return `<th scope="colgroup" class="browse-pivot-row-label browse-pivot-head-corner browse-pivot-head-row-dim-0" rowspan="${depth}"><span class="browse-th-label">${escapeHtml(
+        pivotFieldTitle(rowFields[0])
+      )}</span></th>`;
+    }
+    return rowFields
+      .map(
+        (field, idx) =>
+          `<th scope="colgroup" class="browse-pivot-row-label browse-pivot-head-corner browse-pivot-head-row-dim browse-pivot-head-row-dim-${idx}" rowspan="${depth}"><span class="browse-th-label">${escapeHtml(
+            pivotFieldTitle(field)
+          )}</span></th>`
+      )
+      .join("");
+  }
+
+  function renderPivotResult(result) {
+    if (!result || !els.pivotTableHead || !els.pivotTableBody) return;
+    const rowDimCount = Math.max(1, result.rowFields.length);
+    const colModel = result.colHeader || buildPivotColumnHeaderModel(result.colKeys, result.colFields);
+    const showTotalCol = result.colKeys.length > 1;
+    const valueColCount = colModel.leafCount + (showTotalCol ? 1 : 0);
+    syncPivotTableColgroup(rowDimCount, valueColCount);
+
+    const corner = renderPivotCornerHeader(result.rowFields, colModel.headerRowCount);
+    const totalHeader = (level) =>
+      showTotalCol && level === 0
+        ? `<th scope="col" class="browse-pivot-val browse-pivot-col-head browse-pivot-grand" rowspan="${colModel.headerRowCount}"><span class="browse-th-label">Total</span></th>`
+        : "";
+
+    let headerHtml = "";
+    if (result.colFields.length > 1 && colModel.rows.length) {
+      headerHtml = colModel.rows
+        .map((rowCells, level) => {
+          const groupCells = rowCells
+            .map((cell) => {
+              const isLeaf = level === colModel.rows.length - 1;
+              const cellClass = isLeaf
+                ? "browse-pivot-val browse-pivot-col-head browse-pivot-col-leaf"
+                : "browse-pivot-col-head browse-pivot-col-group";
+              return `<th scope="col" colspan="${cell.colspan}" class="${cellClass}"><span class="browse-th-label">${escapeHtml(
+                cell.label
+              )}</span></th>`;
+            })
+            .join("");
+          const cornerCells = level === 0 ? corner : "";
+          return `<tr class="browse-table-label-row browse-pivot-head-row browse-pivot-head-tier-${level}">${cornerCells}${groupCells}${totalHeader(
+            level
+          )}</tr>`;
+        })
+        .join("");
+    } else {
+      const headerCells = result.colLabels
+        .map(
+          (label) =>
+            `<th scope="col" class="browse-pivot-val browse-pivot-col-head browse-pivot-col-leaf"><span class="browse-th-label">${escapeHtml(
+              label
+            )}</span></th>`
+        )
+        .join("");
+      headerHtml = `<tr class="browse-table-label-row browse-pivot-head-row browse-pivot-head-tier-0">${corner}${headerCells}${
+        showTotalCol
+          ? `<th scope="col" class="browse-pivot-val browse-pivot-col-head browse-pivot-grand"><span class="browse-th-label">Total</span></th>`
+          : ""
+      }</tr>`;
+    }
+
+    els.pivotTableHead.innerHTML = headerHtml;
+    els.pivotTable?.style.setProperty("--browse-pivot-head-tiers", String(Math.max(1, colModel.headerRowCount)));
+
+    const rowLabelCells = (row) => {
+      if (result.rowFields.length > 1 && row.parts?.length) {
+        return row.parts
+          .map(
+            (part, idx) =>
+              `<td class="browse-pivot-row-label browse-pivot-row-dim-${idx}">${escapeHtml(part)}</td>`
+          )
+          .join("");
+      }
+      const colspan = Math.max(1, result.rowFields.length);
+      const label = row.parts?.[0] ?? row.label;
+      return `<td class="browse-pivot-row-label" ${colspan > 1 ? `colspan="${colspan}"` : ""}>${escapeHtml(
+        label
+      )}</td>`;
+    };
+
+    const body = result.rows
+      .map((row) => {
+        const cells = row.cells
+          .map((v) => `<td class="browse-pivot-val">${escapeHtml(formatPivotValue(v, result.agg))}</td>`)
+          .join("");
+        const totalCell = showTotalCol
+          ? `<td class="browse-pivot-val browse-pivot-grand">${escapeHtml(formatPivotValue(row.total, result.agg))}</td>`
+          : "";
+        return `<tr>${rowLabelCells(row)}${cells}${totalCell}</tr>`;
+      })
+      .join("");
+
+    const grandLabel =
+      result.rowFields.length > 1
+        ? `<td class="browse-pivot-row-label browse-pivot-grand-label" colspan="${result.rowFields.length}">Grand total</td>`
+        : `<td class="browse-pivot-row-label browse-pivot-grand-label">Grand total</td>`;
+    const grandRow = showTotalCol
+      ? `<tr class="browse-pivot-grand">
+            ${grandLabel}
+            ${result.grandCells
+              .map((v) => `<td class="browse-pivot-val">${escapeHtml(formatPivotValue(v, result.agg))}</td>`)
+              .join("")}
+            <td class="browse-pivot-val browse-pivot-grand">${escapeHtml(formatPivotValue(result.grandTotal, result.agg))}</td>
+          </tr>`
+      : "";
+
+    els.pivotTableBody.innerHTML = body + grandRow;
+    if (els.pivotEmpty) els.pivotEmpty.hidden = true;
+    if (els.pivotTableOuter) els.pivotTableOuter.hidden = false;
+    requestAnimationFrame(() => syncPivotStickyLayout());
+  }
+
+  function pivotResultToCsv(result) {
+    const lines = [];
+    const rowHeaders = result.rowFields.length
+      ? result.rowFields.map((f) => pivotFieldTitle(f))
+      : ["Row"];
+    const headers = [...rowHeaders, ...result.colLabels];
+    if (result.colKeys.length > 1) headers.push("Total");
+    lines.push(headers.map(csvEscapeCell).join(","));
+    for (const row of result.rows) {
+      const rowCells =
+        result.rowFields.length > 1 && row.parts?.length ? row.parts : [row.label];
+      const cells = [
+        ...rowCells,
+        ...row.cells.map((v) => (v == null ? "" : String(v))),
+        ...(result.colKeys.length > 1 ? [row.total == null ? "" : String(row.total)] : []),
+      ];
+      lines.push(cells.map(csvEscapeCell).join(","));
+    }
+    if (result.colKeys.length > 1) {
+      lines.push(
+        [
+          ...Array(result.rowFields.length || 1).fill("Grand total").map((label, i) =>
+            i === 0 ? label : ""
+          ),
+          ...result.grandCells.map((v) => (v == null ? "" : String(v))),
+          result.grandTotal == null ? "" : String(result.grandTotal),
+        ]
+          .map(csvEscapeCell)
+          .join(",")
+      );
+    }
+    return lines.join("\r\n");
+  }
+
+  function csvEscapeCell(value) {
+    const text = value == null ? "" : String(value);
+    if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+    return text;
+  }
+
+  async function fetchPivotSourceRows() {
+    const total = state.total;
+    if (!total) return [];
+
+    if (total > PIVOT_EXPORT_MAX_ROWS) {
+      throw new Error(
+        `Pivot is limited to ${formatInt(PIVOT_EXPORT_MAX_ROWS)} rows; narrow filters (${formatInt(
+          total
+        )} rows match).`
+      );
+    }
+
+    pivotFetchController?.abort();
+    pivotFetchController = new AbortController();
+    const { signal } = pivotFetchController;
+
+    const pageSize = Math.min(1000, state.pageMax || 1000);
+    const rows = [];
+    let offset = 0;
+
+    while (offset < total) {
+      if (signal.aborted) throw new DOMException("Pivot load cancelled", "AbortError");
+
+      setPivotStatus(`Loading rows for pivot… ${formatInt(rows.length)} / ${formatInt(total)}`);
+
+      const params = buildQueryParams(false, { paginationOnly: offset > 0 });
+      params.set("limit", String(pageSize));
+      params.set("offset", String(offset));
+      if (offset > 0) params.set("total_hint", String(total));
+
+      const res = await fetch(api(`/api/browse/rows?${params}`), { cache: "no-store", signal });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(formatApiDetail(err.detail) || `Could not load rows (${res.status})`);
+      }
+      const payload = await res.json();
+      const pageRows = payload.rows || [];
+      if (!pageRows.length) break;
+      rows.push(...pageRows);
+      offset += pageRows.length;
+      if (pageRows.length < pageSize) break;
+    }
+
+    return rows;
+  }
+
+  async function generateBrowsePivot() {
+    if (pivot.loading || !state.datasetId || state.total === 0) return;
+    if (!pivot.rowFields.length && !pivot.colFields.length) {
+      setPivotStatus("Add at least one row or column field.", true);
+      return;
+    }
+    savePivotConfigForDataset();
+    pivot.valueField = els.pivotValueField?.value || defaultPivotValueField();
+    pivot.agg = els.pivotAgg?.value || "sum";
+    pivot.loading = true;
+    pivot.result = null;
+    setPivotStatus("");
+    syncPivotActionUI();
+    syncBrowseExportUI();
+    try {
+      const rows = await fetchPivotSourceRows();
+      pivot.csvRows = rows;
+      const result = buildPivotFromRows(rows);
+      pivot.result = result;
+      renderPivotResult(result);
+      setPivotStatus(
+        `Pivot from ${formatInt(rows.length)} row${rows.length === 1 ? "" : "s"} · ${pivotFieldTitle(
+          pivot.valueField
+        )} (${pivot.agg})`
+      );
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        setPivotStatus("");
+        return;
+      }
+      setPivotStatus(error.message || "Pivot failed.", true);
+      if (els.pivotEmpty) els.pivotEmpty.hidden = false;
+      if (els.pivotTableOuter) els.pivotTableOuter.hidden = true;
+    } finally {
+      pivot.loading = false;
+      syncPivotActionUI();
+      syncBrowseExportUI();
+    }
+  }
+
+  function pivotDownloadBasename() {
+    return `psa-openstat-${state.datasetId || "data"}-pivot`;
+  }
+
+  function downloadPivotCsv() {
+    if (!pivot.result) return;
+    const csv = pivotResultToCsv(pivot.result);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${pivotDownloadBasename()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function downloadPivotExcel() {
+    if (!pivot.result) return;
+    if (typeof XLSX === "undefined") {
+      setPivotStatus("Excel export is unavailable.", true);
+      return;
+    }
+    const csv = pivotResultToCsv(pivot.result);
+    const workbook = XLSX.read(csv, { type: "string" });
+    XLSX.writeFile(workbook, `${pivotDownloadBasename()}.xlsx`);
+    setPivotStatus("");
+  }
+
+  function isBrowsePivotOpen() {
+    const modal = els.pivotModal;
+    return Boolean(modal && !modal.hidden);
+  }
+
+  function closeBrowsePivotModal() {
+    const modal = els.pivotModal;
+    if (!modal || modal.hidden) return;
+    pivotFetchController?.abort();
+    pivotFetchController = null;
+    pivot.loading = false;
+    savePivotConfigForDataset();
+    modal.hidden = true;
+    document.body.classList.remove("modal-open");
+    document.removeEventListener("keydown", onBrowsePivotKeyDown);
+    syncPivotActionUI();
+    syncBrowseExportUI();
+    els.pivotOpen?.focus();
+  }
+
+  function onBrowsePivotKeyDown(event) {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    closeBrowsePivotModal();
+  }
+
+  function openBrowsePivotModal() {
+    if (!state.datasetId || state.total === 0) {
+      setStatus(state.datasetId ? "Load data first, or widen filters — pivot needs at least one row." : "", false);
+      return;
+    }
+    const modal = els.pivotModal;
+    if (!modal) {
+      setStatus("Pivot dialog is missing from this page. Hard-refresh Browse (Ctrl+Shift+R).", true);
+      return;
+    }
+    restorePivotConfigForDataset();
+    pivot.result = null;
+    pivot.csvRows = null;
+    setPivotStatus("");
+    if (els.pivotEmpty) els.pivotEmpty.hidden = false;
+    if (els.pivotTableOuter) els.pivotTableOuter.hidden = true;
+    if (els.pivotSubtitle && els.title) {
+      els.pivotSubtitle.textContent = `Dataset: ${els.title.textContent || "Browse data"} — current sidebar filters apply.`;
+    }
+    syncPivotFieldPickers();
+    modal.hidden = false;
+    document.body.classList.add("modal-open");
+    document.addEventListener("keydown", onBrowsePivotKeyDown);
+    els.pivotGenerate?.focus();
+  }
+
+  function bindBrowsePivotModal() {
+    els.pivotOpen?.addEventListener("click", () => openBrowsePivotModal());
+    const modal = els.pivotModal;
+    if (!modal) return;
+    modal.querySelectorAll("[data-browse-pivot-dismiss]").forEach((el) => {
+      el.addEventListener("click", () => closeBrowsePivotModal());
+    });
+    els.pivotRowAdd?.addEventListener("click", () => {
+      pivotAddField("row", pivotFieldKeyFromSelect(els.pivotRowPick));
+    });
+    els.pivotColAdd?.addEventListener("click", () => {
+      pivotAddField("col", pivotFieldKeyFromSelect(els.pivotColPick));
+    });
+    els.pivotRowPick?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        pivotAddField("row", pivotFieldKeyFromSelect(els.pivotRowPick));
+      }
+    });
+    els.pivotColPick?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        pivotAddField("col", pivotFieldKeyFromSelect(els.pivotColPick));
+      }
+    });
+    els.pivotRowFields?.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-pivot-remove], button[data-pivot-move]");
+      if (!btn) return;
+      const chip = btn.closest(".browse-pivot-field-chip");
+      const axis = chip?.dataset.axis;
+      const field = pivotChipField(chip);
+      if (!axis || !field) return;
+      if (btn.hasAttribute("data-pivot-remove")) pivotRemoveField(axis, field);
+      else pivotMoveField(axis, field, btn.getAttribute("data-pivot-move"));
+    });
+    els.pivotColFields?.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-pivot-remove], button[data-pivot-move]");
+      if (!btn) return;
+      const chip = btn.closest(".browse-pivot-field-chip");
+      const axis = chip?.dataset.axis;
+      const field = pivotChipField(chip);
+      if (!axis || !field) return;
+      if (btn.hasAttribute("data-pivot-remove")) pivotRemoveField(axis, field);
+      else pivotMoveField(axis, field, btn.getAttribute("data-pivot-move"));
+    });
+    els.pivotValueField?.addEventListener("change", () => {
+      pivot.valueField = els.pivotValueField.value;
+      savePivotConfigForDataset();
+      syncPivotFieldPickers();
+    });
+    els.pivotAgg?.addEventListener("change", () => {
+      pivot.agg = els.pivotAgg.value;
+      savePivotConfigForDataset();
+    });
+    els.pivotGenerate?.addEventListener("click", () => generateBrowsePivot());
+    els.pivotDownloadCsv?.addEventListener("click", () => downloadPivotCsv());
+    els.pivotDownloadExcel?.addEventListener("click", () => downloadPivotExcel());
+  }
+
   function resetFilters() {
     setBrowseYearRange(browseYearBounds.min, browseYearBounds.max, { silent: true });
     BROWSE_MULTI_IDS.forEach((id) => {
@@ -1376,7 +2268,8 @@
 
   function syncBrowseExportUI() {
     const busy = state.exporting;
-    const blocked = state.loading || busy || !state.datasetId;
+    const blocked = state.loading || busy || pivot.loading || !state.datasetId;
+    const pivotOpenBlocked = state.loading || busy || !state.datasetId || state.total === 0;
     const busyCsv = busy && state.exportingFormat === "csv";
     const busyExcel = busy && state.exportingFormat === "xlsx";
 
@@ -1401,6 +2294,10 @@
       );
     }
     if (els.downloadExcelSpinner) els.downloadExcelSpinner.hidden = !busyExcel;
+
+    if (els.pivotOpen) {
+      els.pivotOpen.disabled = pivotOpenBlocked;
+    }
   }
 
   function setExportBusy(busy, format = null) {
@@ -1490,6 +2387,14 @@
     syncBrowseExportUI();
   }
 
+  function browseGlobalEscape(event) {
+    if (event.key !== "Escape") return;
+    if (isBrowsePivotOpen()) {
+      event.stopPropagation();
+      closeBrowsePivotModal();
+    }
+  }
+
   function cacheElements() {
     els.datasetSelect = $("browseDatasetSelect");
     els.title = $("browseDatasetTitle");
@@ -1531,6 +2436,29 @@
     els.downloadCsvSpinner = $("browseDownloadCsvSpinner");
     els.downloadExcelSpinner = $("browseDownloadExcelSpinner");
     els.reset = $("browseResetFilters");
+    els.pivotOpen = $("browsePivotOpen");
+    els.pivotModal = $("browsePivotModal");
+    els.pivotStatus = $("browsePivotStatus");
+    els.pivotRowPick = $("browsePivotRowPick");
+    els.pivotRowAdd = $("browsePivotRowAdd");
+    els.pivotColPick = $("browsePivotColPick");
+    els.pivotColAdd = $("browsePivotColAdd");
+    els.pivotRowFields = $("browsePivotRowFields");
+    els.pivotColFields = $("browsePivotColFields");
+    els.pivotValueField = $("browsePivotValueField");
+    els.pivotAgg = $("browsePivotAgg");
+    els.pivotHint = $("browsePivotHint");
+    els.pivotEmpty = $("browsePivotEmpty");
+    els.pivotTableOuter = $("browsePivotTableOuter");
+    els.pivotTableHead = $("browsePivotTableHead");
+    els.pivotTableBody = $("browsePivotTableBody");
+    els.pivotLoading = $("browsePivotLoading");
+    els.pivotGenerate = $("browsePivotGenerate");
+    els.pivotGenerateLabel = $("browsePivotGenerateLabel");
+    els.pivotGenerateSpinner = $("browsePivotGenerateSpinner");
+    els.pivotDownloadCsv = $("browsePivotDownloadCsv");
+    els.pivotDownloadExcel = $("browsePivotDownloadExcel");
+    els.pivotSubtitle = $("browsePivotSubtitle");
   }
 
   function bindBrowseSidebar() {
@@ -1627,7 +2555,9 @@
     bindBrowseMultiSelects();
     bindBrowseYearRange();
     bindBrowseSidebar();
+    bindBrowsePivotModal();
     bindEvents();
+    window.addEventListener("keydown", browseGlobalEscape, true);
     initDatasets().catch((error) => {
       setBusy(false);
       setStatus(error.message || "Could not initialize data browser.", true);
