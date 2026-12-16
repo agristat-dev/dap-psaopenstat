@@ -15,17 +15,6 @@ Replica of the AgriStat landing page and commodity-production dashboards. The UI
 - Crops Farmgate Prices (Marketing & Trade)
 - Fisheries Farmgate Prices (Marketing & Trade)
 - Livestock and Poultry Farmgate Prices (Marketing & Trade)
-- Agricultural Commodity Trade ([`/dashboards/agri-trade`](static/dashboards/agri-trade.html) — see [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md))
-
-## Agricultural trade (Phase 0)
-
-Discovery for import/export dashboards is complete. Sources are **Supply Utilization Accounts** (`SU Imports` / `UT Exports`, metric tons, annual) and **international merchandise trade** tables for partner countries and USD values.
-
-- Spec: [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md)
-- Table map: [data/trade_source.json](data/trade_source.json), [scraping/trade_tables.py](scraping/trade_tables.py)
-- Re-run discovery: `python scripts/probe_trade_datasets.py` (writes [docs/trade_phase0_discovery.json](docs/trade_phase0_discovery.json))
-- Phase 1 pipeline: `python -m scraping.fetch_trade` then `python -m scraping.reshape_trade`
-- Phase 2 API: `GET /api/meta?dataset=trade` (see [docs/TRADE_DATA_SPEC.md](docs/TRADE_DATA_SPEC.md))
 
 ## Data
 

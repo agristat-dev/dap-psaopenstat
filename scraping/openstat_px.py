@@ -36,6 +36,8 @@ _PATH_PREFIXES = (
     "2L/IMT/FOB",
     "2L/IMT/CIF",
     "2L/IMT/QTY",
+    "2L/IMT/QPI",
+    "2L/IMT/QPE",
     "2L/IMT/GKE",
 )
 

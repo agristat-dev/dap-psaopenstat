@@ -177,31 +177,6 @@ function resolveDashboardConfig() {
       subtypes: [],
     };
   }
-  if (path.includes("/agri-trade")) {
-    return {
-      dataset: "trade",
-      tradeMode: true,
-      mode: "multiCrop",
-      slug: "agri-trade",
-      title: "Agricultural Commodity Trade Dashboard",
-      groupLabel: "Commodity",
-      groupNoun: "commodity",
-      groupPlural: "commodities",
-      groupAllLabel: "All commodities",
-      seriesSplit: "crop_subtype",
-      showAreaYield: false,
-      showShare: true,
-      valueMode: "sum",
-      periodGrain: "year",
-      defaultTradeFlow: "import",
-      defaultTradeMetric: "quantity_mt",
-      priorityCropTopN: 5,
-      defaultCrops: "all",
-      chartSeriesLimit: 12,
-      enableSmartAnalysis: true,
-      subtypes: [],
-    };
-  }
   if (path.includes("/farmgate-crops")) {
     return {
       dataset: "farmgate",
@@ -461,9 +436,358 @@ function isTradeMode() {
   return Boolean(CONFIG.tradeMode);
 }
 
+function tradeDualView() {
+  return Boolean(CONFIG.tradeDualView);
+}
+
+function filtersTopLayout() {
+  return Boolean(CONFIG.filtersTop);
+}
+
+function tradeBaseParams(extra = {}) {
+  return {
+    dataset: DATASET,
+    ...getYearRange(),
+    ...cropParams(),
+    agricultural_only: true,
+    ...extra,
+  };
+}
+
+const TRADE_FLOW_COLORS = {
+  import: {
+    line: "rgba(12, 26, 98, 0.95)",
+    fill: "rgba(48, 94, 192, 0.14)",
+    rgb: "12, 26, 98",
+    bar: "rgba(12, 26, 98, 0.82)",
+  },
+  export: {
+    line: "rgba(27, 122, 61, 0.95)",
+    fill: "rgba(46, 125, 50, 0.14)",
+    rgb: "27, 122, 61",
+    bar: "rgba(27, 122, 61, 0.82)",
+  },
+};
+
+function tradeShortLabel(text, maxLen = 26) {
+  const s = String(text || "").trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, maxLen - 1)}…`;
+}
+
+function tradeAreaGradient(chart, rgb) {
+  const { ctx, chartArea } = chart;
+  if (!ctx || !chartArea) return `rgba(${rgb}, 0.12)`;
+  const g = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+  g.addColorStop(0, `rgba(${rgb}, 0.28)`);
+  g.addColorStop(0.55, `rgba(${rgb}, 0.08)`);
+  g.addColorStop(1, `rgba(${rgb}, 0.01)`);
+  return g;
+}
+
+function tradeBarGradient(chart, rgb, horizontal = true) {
+  const { ctx, chartArea } = chart;
+  if (!ctx || !chartArea) return `rgba(${rgb}, 0.78)`;
+  const g = horizontal
+    ? ctx.createLinearGradient(chartArea.left, 0, chartArea.right, 0)
+    : ctx.createLinearGradient(0, chartArea.bottom, 0, chartArea.top);
+  g.addColorStop(0, `rgba(${rgb}, 0.55)`);
+  g.addColorStop(1, `rgba(${rgb}, 0.92)`);
+  return g;
+}
+
+function tradeChartTooltipCallbacks(unit = "") {
+  return {
+    title(items) {
+      const item = items?.[0];
+      if (!item) return "";
+      return item.label != null ? String(item.label) : "";
+    },
+    label(context) {
+      const raw = context.parsed?.y ?? context.parsed?.x;
+      if (raw == null || Number.isNaN(Number(raw))) return `${context.dataset.label || ""}: —`;
+      const val = fmt.compact(raw);
+      const suffix = unit ? ` ${unit}` : "";
+      return `${context.dataset.label || "Value"}: ${val}${suffix}`;
+    },
+    afterLabel(context) {
+      const full = context.chart?.data?.labels?.[context.dataIndex];
+      if (full && tradeShortLabel(full, 999) !== tradeShortLabel(full, 26)) {
+        return full;
+      }
+      return "";
+    },
+  };
+}
+
+function tradeDualLineChartOptions(unit = "") {
+  const grid = { color: "rgba(12, 26, 98, 0.06)", drawBorder: false };
+  const tick = { color: "#5f6b8a", font: { size: 11, family: "Roboto" } };
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: { duration: 480, easing: "easeOutQuart" },
+    layout: { padding: { top: 8, right: 12, bottom: 4, left: 4 } },
+    interaction: { mode: "index", intersect: false },
+    plugins: {
+      legend: {
+        display: true,
+        position: "bottom",
+        align: "center",
+        labels: {
+          usePointStyle: true,
+          pointStyle: "circle",
+          padding: 14,
+          font: { size: 11, family: "Roboto", weight: "600" },
+          color: "#4a5578",
+        },
+      },
+      tooltip: {
+        backgroundColor: "rgba(12, 26, 98, 0.92)",
+        titleFont: { size: 12, family: "Roboto", weight: "600" },
+        bodyFont: { size: 11, family: "Roboto" },
+        padding: 10,
+        cornerRadius: 8,
+        usePointStyle: true,
+        callbacks: tradeChartTooltipCallbacks(unit),
+      },
+      peakYearEffect: { enabled: false },
+      ensoBands: { enabled: false },
+    },
+    scales: {
+      y: {
+        beginAtZero: true,
+        grace: "6%",
+        border: { display: false },
+        grid,
+        ticks: {
+          ...tick,
+          maxTicksLimit: 6,
+          callback: (v) => fmt.compact(v),
+        },
+        title: unit
+          ? {
+              display: true,
+              text: unit,
+              color: "#6b7394",
+              font: { size: 10, family: "Roboto", weight: "600" },
+            }
+          : undefined,
+      },
+      x: {
+        border: { display: false },
+        grid: { display: false },
+        ticks: { ...tick, maxRotation: 0, autoSkipPadding: 12 },
+      },
+    },
+  };
+}
+
+function tradeHorizBarChartOptions(unit = "") {
+  const grid = { color: "rgba(12, 26, 98, 0.06)", drawBorder: false };
+  const tick = { color: "#5f6b8a", font: { size: 10, family: "Roboto" } };
+  return {
+    indexAxis: "y",
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: { duration: 420, easing: "easeOutQuart" },
+    layout: { padding: { top: 4, right: 48, bottom: 4, left: 4 } },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: "rgba(12, 26, 98, 0.92)",
+        padding: 10,
+        cornerRadius: 8,
+        callbacks: {
+          ...tradeChartTooltipCallbacks(unit),
+          title(items) {
+            const idx = items?.[0]?.dataIndex;
+            const chart = items?.[0]?.chart;
+            const full = chart?.data?.labels?.[idx];
+            return full ? String(full) : "";
+          },
+        },
+      },
+      tradeHorizValueLabels: {
+        enabled: true,
+        color: "rgba(12, 26, 98, 0.78)",
+        font: "600 10px Roboto, system-ui, sans-serif",
+        formatter: (v) => (v == null ? "" : fmt.compact(v)),
+      },
+    },
+    scales: {
+      x: {
+        beginAtZero: true,
+        grace: "4%",
+        border: { display: false },
+        grid,
+        ticks: { ...tick, callback: (v) => fmt.compact(v), maxTicksLimit: 5 },
+      },
+      y: {
+        border: { display: false },
+        grid: { display: false },
+        ticks: {
+          ...tick,
+          crossAlign: "far",
+          callback(value, index) {
+            const label = this.getLabelForValue(value);
+            const labels = this.chart?.data?.labels;
+            const full = labels?.[index] ?? label;
+            return tradeShortLabel(full, 22);
+          },
+        },
+      },
+    },
+  };
+}
+
+function tradeLineDataset(chart, flowKey, data) {
+  const pal = TRADE_FLOW_COLORS[flowKey] || TRADE_FLOW_COLORS.import;
+  return {
+    label: flowKey === "export" ? "Export" : "Import",
+    data,
+    borderColor: pal.line,
+    backgroundColor: tradeAreaGradient(chart, pal.rgb),
+    fill: true,
+    tension: 0.32,
+    borderWidth: 2.5,
+    pointRadius: 3,
+    pointHoverRadius: 6,
+    pointBackgroundColor: "#ffffff",
+    pointBorderColor: pal.line,
+    pointBorderWidth: 2,
+    pointHitRadius: 10,
+    ...brokenLineOptions(),
+  };
+}
+
 let tradeFlow = "import";
 let tradeMetric = "quantity_mt";
 let tradePartnerChart;
+let tradePartnerImportChart;
+let tradePartnerExportChart;
+let tradeValueUsdChart;
+let tradeValuePhpChart;
+let tradeImportQtyChart;
+let tradeExportQtyChart;
+let tradeImportUsdChart;
+let tradeExportUsdChart;
+let tradeTogglesBound = false;
+
+function tradeUnionYears(importPts, exportPts, yearFrom, yearTo) {
+  const years = new Set();
+  for (const p of [...(importPts || []), ...(exportPts || [])]) {
+    const y = Number(p.year);
+    if (y >= yearFrom && y <= yearTo) years.add(y);
+  }
+  return [...years].sort((a, b) => a - b);
+}
+
+function tradeValuesForYears(points, years) {
+  const map = new Map((points || []).map((p) => [Number(p.year), numericChartValue(p.volume_mt)]));
+  return years.map((y) => map.get(y) ?? null);
+}
+
+function paintDualFlowLineChart(chart, importPts, exportPts, yearFrom, yearTo) {
+  if (!chart) return;
+  const labels = tradeUnionYears(importPts, exportPts, yearFrom, yearTo);
+  chart.data.labels = labels;
+  const impVals = tradeValuesForYears(importPts, labels);
+  const expVals = tradeValuesForYears(exportPts, labels);
+  chart.data.datasets = [
+    tradeLineDataset(chart, "import", impVals),
+    tradeLineDataset(chart, "export", expVals),
+  ];
+  updateChart(chart);
+  if (chart.chartArea?.height > 0) {
+    chart.data.datasets = [
+      tradeLineDataset(chart, "import", impVals),
+      tradeLineDataset(chart, "export", expVals),
+    ];
+    chart.update("none");
+  }
+}
+
+function tradeAverageInRange(points, yearFrom, yearTo) {
+  const vals = (points || [])
+    .filter((p) => {
+      const y = Number(p.year);
+      return y >= yearFrom && y <= yearTo && p.volume_mt != null;
+    })
+    .map((p) => Number(p.volume_mt));
+  if (!vals.length) return null;
+  return vals.reduce((s, v) => s + v, 0) / vals.length;
+}
+
+function tradeValueInYear(points, year) {
+  const row = (points || []).find((p) => Number(p.year) === year);
+  return row?.volume_mt != null ? Number(row.volume_mt) : null;
+}
+
+function buildDualFlowTrendSummary(importPts, exportPts, yearFrom, yearTo, unit) {
+  const slice = (pts) =>
+    (pts || []).filter((p) => {
+      const y = Number(p.year);
+      return y >= yearFrom && y <= yearTo && p.volume_mt != null;
+    });
+  const imp = slice(importPts);
+  const exp = slice(exportPts);
+  if (!imp.length && !exp.length) return "No agricultural trade data for the current filters.";
+  const parts = [];
+  for (const [label, rows] of [
+    ["Import", imp],
+    ["Export", exp],
+  ]) {
+    if (rows.length < 2) continue;
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    const ch = pctChange(first.volume_mt, last.volume_mt);
+    const text = describeChange(ch);
+    if (text) {
+      parts.push(
+        `${label} ${text} (${first.year}–${last.year}: ${fmt.compact(first.volume_mt)} → ${fmt.compact(last.volume_mt)} ${unit}).`
+      );
+    }
+  }
+  return parts.join(" ") || "Expand the year range to compare import and export trends.";
+}
+
+function ensureTradeGrtTrendChart() {
+  const canvas = document.getElementById("trendChart");
+  if (!canvas) return;
+  if (trendChart) {
+    trendChart.destroy();
+    trendChart = null;
+  }
+  trendChart = new Chart(canvas, {
+    type: "line",
+    data: { labels: [], datasets: [] },
+    options: tradeDualLineChartOptions("MT"),
+  });
+}
+
+function ensureTradeValueCharts() {
+  if (!tradeValueUsdChart) {
+    const canvas = document.getElementById("tradeValueUsdChart");
+    if (canvas) {
+      tradeValueUsdChart = new Chart(canvas, {
+        type: "line",
+        data: { labels: [], datasets: [] },
+        options: tradeDualLineChartOptions("USD"),
+      });
+    }
+  }
+  if (!tradeValuePhpChart) {
+    const canvas = document.getElementById("tradeValuePhpChart");
+    if (canvas) {
+      tradeValuePhpChart = new Chart(canvas, {
+        type: "line",
+        data: { labels: [], datasets: [] },
+        options: tradeDualLineChartOptions("PHP"),
+      });
+    }
+  }
+}
 
 function tradeFlowValue() {
   const options = ["import", "export"];
@@ -476,7 +800,9 @@ function tradeMetricValue() {
 }
 
 function tradeDataFamily() {
-  return tradeMetricValue() === "quantity_mt" ? "sua_annual" : "imt_pcg";
+  if (CONFIG.tradeDataFamily) return CONFIG.tradeDataFamily;
+  if (tradeDualView()) return "imt_monthly";
+  return tradeMetricValue() === "quantity_mt" ? "sua_annual" : "imt_monthly";
 }
 
 function tradeExtraParams() {
@@ -502,6 +828,7 @@ function tradeMetricNoun() {
 }
 
 function syncTradeMetricUi() {
+  if (tradeDualView()) return;
   const unit = tradeMetricUnit();
   document.querySelectorAll(".cmp-metric-unit").forEach((el) => {
     el.textContent = unit;
@@ -527,16 +854,127 @@ function syncTradeMetricUi() {
   if (partnerSub) {
     partnerSub.textContent =
       tradeDataFamily() === "imt_pcg"
-        ? "Latest selected year · partner countries (IMT commodity group)"
-        : "Partner view applies to value measures (IMT). Quantity uses national SUA totals.";
+        ? "IMT commodity group · partner countries"
+        : "Available for USD / PHP (IMT)";
+  }
+  syncTradePanelVisibility();
+}
+
+function syncTradePanelVisibility() {
+  const partnerPanel = document.getElementById("tradePartnerPanel");
+  const partnerWrap = document.getElementById("tradePartnerChartWrap");
+  const partnerPh = document.getElementById("tradePartnerPlaceholder");
+  const splitTitle = document.getElementById("tradeSplitTitle");
+  const imt = tradeDataFamily() === "imt_pcg";
+  if (partnerPanel) {
+    partnerPanel.classList.toggle("is-muted", !imt);
+  }
+  if (partnerWrap) partnerWrap.hidden = !imt;
+  if (partnerPh) partnerPh.hidden = imt;
+  if (splitTitle) {
+    splitTitle.textContent = imt ? "Top commodities" : "By sector (SUA)";
+  }
+  const sectorField = document.getElementById("tradeSectorField");
+  if (sectorField) {
+    if (imt) sectorField.setAttribute("hidden", "");
+    else sectorField.removeAttribute("hidden");
   }
 }
 
+function buildTradeTrendSummary(points) {
+  const rows = (points || []).filter((p) => p.volume_mt != null && !Number.isNaN(Number(p.volume_mt)));
+  if (!rows.length) return "No trade data for the current filters.";
+  if (rows.length === 1) {
+    const p = rows[0];
+    return `${tradeFlowValue()} ${tradeMetricNoun()} in ${p.year}: ${fmt.compact(p.volume_mt)} ${tradeMetricUnit()}. Widen the year range to see trends.`;
+  }
+  const summary = buildTrendSummary(rows);
+  return summary
+    .replace(/production volume/gi, tradeMetricNoun())
+    .replace(/\bproduction\b/gi, "trade");
+}
+
+function ensureTradeGrtCompositionCharts() {
+  const make = (id, ref, unit) => {
+    if (ref) return ref;
+    const canvas = document.getElementById(id);
+    if (!canvas) return null;
+    return new Chart(canvas, {
+      type: "bar",
+      data: { labels: [], datasets: [{ data: [], backgroundColor: "rgba(48, 94, 192, 0.78)" }] },
+      options: tradeHorizBarChartOptions(unit),
+    });
+  };
+  tradeImportQtyChart = make("tradeImportQtyChart", tradeImportQtyChart, "MT");
+  tradeExportQtyChart = make("tradeExportQtyChart", tradeExportQtyChart, "MT");
+  tradeImportUsdChart = make("tradeImportUsdChart", tradeImportUsdChart, "USD");
+  tradeExportUsdChart = make("tradeExportUsdChart", tradeExportUsdChart, "USD");
+}
+
+function renderTradeRankBarChart(chart, rows, { flowKey = "import", limit = 8 } = {}) {
+  if (!chart) return;
+  const pal = TRADE_FLOW_COLORS[flowKey] || TRADE_FLOW_COLORS.import;
+  const top = (rows || []).slice(0, limit);
+  chart.data.labels = top.map((r) => r.name);
+  chart.data.datasets = [
+    {
+      data: top.map((r) => numericChartValue(r.volume_mt)),
+      backgroundColor: (ctx) => tradeBarGradient(chart, pal.rgb, true),
+      borderRadius: { topRight: 6, bottomRight: 6 },
+      borderSkipped: false,
+      maxBarThickness: 26,
+    },
+  ];
+  updateChart(chart);
+  if (chart.chartArea?.width > 0) {
+    chart.data.datasets[0].backgroundColor = (ctx) => tradeBarGradient(chart, pal.rgb, true);
+    chart.update("none");
+  }
+}
+
+function paintImportPhpLineChart(chart, importPts, yearFrom, yearTo) {
+  if (!chart) return;
+  const labels = (importPts || [])
+    .filter((p) => {
+      const y = Number(p.year);
+      return y >= yearFrom && y <= yearTo && p.volume_mt != null;
+    })
+    .map((p) => Number(p.year));
+  chart.data.labels = labels;
+  chart.data.datasets = [
+    {
+      ...tradeLineDataset(chart, "import", tradeValuesForYears(importPts, labels)),
+      label: "Import (CIF PHP)",
+    },
+  ];
+  updateChart(chart);
+}
+
+function setTradeBalanceUsd(importUsd, exportUsd) {
+  const el = document.getElementById("kpiTradeBalanceUsd");
+  const card = document.getElementById("kpiBalanceCard");
+  const hint = document.getElementById("kpiTradeBalanceHint");
+  if (!el) return;
+  if (importUsd == null || exportUsd == null) {
+    el.textContent = "—";
+    card?.classList.remove("up", "down");
+    return;
+  }
+  const balance = Number(exportUsd) - Number(importUsd);
+  setCompactScore(el, balance, { signed: true });
+  card?.classList.remove("up", "down");
+  if (balance > 0) card?.classList.add("up");
+  else if (balance < 0) card?.classList.add("down");
+  if (hint) hint.textContent = "Export FOB − import FOB";
+}
+
 function bindTradeToggles() {
-  if (!isTradeMode()) return;
+  if (!isTradeMode() || tradeDualView()) return;
   tradeFlow = CONFIG.defaultTradeFlow || "import";
   tradeMetric = CONFIG.defaultTradeMetric || "quantity_mt";
   syncTradeMetricUi();
+  if (tradeTogglesBound) return;
+  tradeTogglesBound = true;
   document.querySelectorAll("[data-trade-flow]").forEach((btn) => {
     btn.addEventListener("click", () => {
       tradeFlow = btn.dataset.tradeFlow || "import";
@@ -561,136 +999,332 @@ function hideTradeGeoFilters() {
   });
 }
 
-function ensureTradePartnerChart() {
-  const canvas = document.getElementById("tradePartnerChart");
-  if (!canvas || tradePartnerChart) return;
-  tradePartnerChart = new Chart(canvas, {
-    type: "bar",
-    data: { labels: [], datasets: [{ label: "Trade", data: [], backgroundColor: "rgba(48, 94, 192, 0.72)" }] },
-    options: {
-      indexAxis: "y",
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
-      scales: {
-        x: {
-          ticks: {
-            callback: (v) => fmt.compact(v),
-          },
-        },
-      },
-    },
-  });
+function ensureTradePartnerCharts() {
+  const create = (id, flowKey) => {
+    const canvas = document.getElementById(id);
+    if (!canvas) return null;
+    return new Chart(canvas, {
+      type: "bar",
+      data: { labels: [], datasets: [{ label: "FOB (USD)", data: [], backgroundColor: "rgba(48, 94, 192, 0.72)" }] },
+      options: tradeHorizBarChartOptions("USD"),
+    });
+  };
+  if (!tradePartnerImportChart) tradePartnerImportChart = create("tradePartnerImportChart", "import");
+  if (!tradePartnerExportChart) tradePartnerExportChart = create("tradePartnerExportChart", "export");
 }
 
-function renderTradePartnerChart(rows, year) {
-  ensureTradePartnerChart();
-  if (!tradePartnerChart) return;
-  const labels = (rows || []).map((r) => r.partner_country);
-  const values = (rows || []).map((r) => numericChartValue(r.volume_mt));
-  tradePartnerChart.data.labels = labels;
-  tradePartnerChart.data.datasets[0].data = values;
-  tradePartnerChart.data.datasets[0].label = `${tradeMetricNoun()} (${tradeMetricUnit()}) · ${year}`;
-  updateChart(tradePartnerChart);
+function renderTradePartnerBarChart(chart, rows, year, flowLabel, { flowKey = "import" } = {}) {
+  if (!chart) return;
+  const pal = TRADE_FLOW_COLORS[flowKey] || TRADE_FLOW_COLORS.import;
+  const sorted = [...(rows || [])].sort(
+    (a, b) => numericChartValue(b.volume_mt) - numericChartValue(a.volume_mt)
+  );
+  chart.data.labels = sorted.map((r) => r.partner_country);
+  chart.data.datasets = [
+    {
+      label: `${flowLabel} · ${year}`,
+      data: sorted.map((r) => numericChartValue(r.volume_mt)),
+      backgroundColor: (ctx) => tradeBarGradient(chart, pal.rgb, true),
+      borderRadius: { topRight: 6, bottomRight: 6 },
+      borderSkipped: false,
+      maxBarThickness: 24,
+    },
+  ];
+  updateChart(chart);
+  if (chart.chartArea?.width > 0) {
+    chart.data.datasets[0].backgroundColor = (ctx) => tradeBarGradient(chart, pal.rgb, true);
+    chart.update("none");
+  }
+}
+
+function resizeTradeGrtCharts() {
+  if (!tradeDualView()) return;
+  [
+    trendChart,
+    tradeValueUsdChart,
+    tradeValuePhpChart,
+    tradeImportQtyChart,
+    tradeExportQtyChart,
+    tradeImportUsdChart,
+    tradeExportUsdChart,
+    tradePartnerImportChart,
+    tradePartnerExportChart,
+  ].forEach((chart) => chart?.resize?.());
+}
+
+async function fetchTradeDualFlow({ year_from, year_to, metric, data_family }) {
+  const shared = {
+    ...tradeBaseParams(),
+    year_from,
+    year_to,
+    metric,
+    data_family: [data_family],
+  };
+  try {
+    const dual = await api(`/api/trade-dual-series?${qs(shared)}`);
+    return {
+      import: dual.import || [],
+      export: dual.export || [],
+    };
+  } catch (err) {
+    const recoverable = /not found|404|unknown/i.test(String(err?.message || ""));
+    if (!recoverable) throw err;
+  }
+  const [imp, exp] = await Promise.all([
+    api(`/api/series?${qs({ ...shared, flow: ["import"] })}`),
+    api(`/api/series?${qs({ ...shared, flow: ["export"] })}`),
+  ]);
+  return {
+    import: imp.points || [],
+    export: exp.points || [],
+  };
 }
 
 async function refreshTradeDashboard() {
-  ensureCharts();
-  ensureTradePartnerChart();
-  syncTradeMetricUi();
-  const base = commonParams();
+  if (!tradeDualView()) {
+    return;
+  }
+  ensureTradeGrtTrendChart();
+  ensureTradeValueCharts();
+  ensureTradePartnerCharts();
+  ensureTradeGrtCompositionCharts();
   const { year_from, year_to } = getYearRange();
-  const seriesParams = { ...base, year_from: Math.max(yearBounds.min, year_from - 1) };
-  const partnerYear = year_to;
-  const partnerPromise =
-    tradeDataFamily() === "imt_pcg"
-      ? api(`/api/by-partner?${qs({ ...base, year: partnerYear, limit: 12 })}`)
-      : Promise.resolve({ rows: [] });
+  const seriesFrom = Math.max(yearBounds.min, year_from - 1);
+  const base = tradeBaseParams();
 
-  const [kpi, series, partners] = await Promise.all([
-    api(`/api/kpis?${qs(base)}`),
-    api(`/api/series?${qs(seriesParams)}`),
-    partnerPromise,
+  const [qtyDual, usdDual, phpDual] = await Promise.all([
+    fetchTradeDualFlow({
+      year_from: seriesFrom,
+      year_to,
+      metric: "quantity_mt",
+      data_family: tradeDataFamily(),
+    }),
+    fetchTradeDualFlow({
+      year_from: seriesFrom,
+      year_to,
+      metric: "value_usd",
+      data_family: tradeDataFamily(),
+    }),
+    fetchTradeDualFlow({
+      year_from: seriesFrom,
+      year_to,
+      metric: "value_php",
+      data_family: tradeDataFamily(),
+    }),
   ]);
 
-  setCompactScore(els.kpiVolume, kpi.volume_mt_avg);
-  const nYears = kpi.year_count || year_to - year_from + 1;
-  if (els.kpiVolumeHint) {
-    els.kpiVolumeHint.textContent =
-      nYears === 1
-        ? `${year_from} · 1 year`
-        : `${year_from}–${year_to} · Average of ${fmt.number(nYears)} years`;
+  const refYear = tradeUnionYears(qtyDual.import, qtyDual.export, year_from, year_to).pop() || year_to;
+  const hintYears =
+    year_to - year_from + 1 === 1
+      ? `${year_from}`
+      : `${year_from}–${year_to} · mean per year`;
+
+  const impQtyAvg = tradeAverageInRange(qtyDual.import, year_from, year_to);
+  const expQtyAvg = tradeAverageInRange(qtyDual.export, year_from, year_to);
+  if (document.getElementById("kpiImportQty")) setCompactScore(document.getElementById("kpiImportQty"), impQtyAvg);
+  if (document.getElementById("kpiExportQty")) setCompactScore(document.getElementById("kpiExportQty"), expQtyAvg);
+  const impQtyHint = document.getElementById("kpiImportQtyHint");
+  const expQtyHint = document.getElementById("kpiExportQtyHint");
+  if (impQtyHint) impQtyHint.textContent = hintYears;
+  if (expQtyHint) expQtyHint.textContent = hintYears;
+
+  const impUsd = tradeValueInYear(usdDual.import, refYear);
+  const expUsd = tradeValueInYear(usdDual.export, refYear);
+  if (document.getElementById("kpiImportUsd")) setCompactScore(document.getElementById("kpiImportUsd"), impUsd);
+  if (document.getElementById("kpiExportUsd")) setCompactScore(document.getElementById("kpiExportUsd"), expUsd);
+  const impUsdHint = document.getElementById("kpiImportUsdHint");
+  const expUsdHint = document.getElementById("kpiExportUsdHint");
+  if (impUsdHint) impUsdHint.textContent = `Year ${refYear}`;
+  if (expUsdHint) expUsdHint.textContent = `Year ${refYear}`;
+
+  setTradeBalanceUsd(impUsd, expUsd);
+
+  paintDualFlowLineChart(trendChart, qtyDual.import, qtyDual.export, year_from, year_to);
+  paintDualFlowLineChart(tradeValueUsdChart, usdDual.import, usdDual.export, year_from, year_to);
+  paintImportPhpLineChart(tradeValuePhpChart, phpDual.import, year_from, year_to);
+  if (els.trendChartSub) {
+    els.trendChartSub.textContent = buildDualFlowTrendSummary(
+      qtyDual.import,
+      qtyDual.export,
+      year_from,
+      year_to,
+      "MT"
+    );
+  }
+  const usdSub = document.getElementById("tradeUsdTrendSub");
+  const phpSub = document.getElementById("tradePhpTrendSub");
+  if (usdSub) {
+    usdSub.textContent = buildDualFlowTrendSummary(
+      usdDual.import,
+      usdDual.export,
+      year_from,
+      year_to,
+      "USD"
+    );
+  }
+  if (phpSub) {
+    phpSub.textContent = buildTradeTrendSummary(phpDual.import);
   }
 
-  const cmp = kpi.comparison || {};
-  updateComparisonLabels(cmp);
-  setCompactScore(els.cmpVolume2025, cmp.volume_mt_to);
-  setCompactScore(els.cmpVolume2024, cmp.volume_mt_from);
-  const variance =
-    cmp.volume_mt_to != null && cmp.volume_mt_from != null
-      ? cmp.volume_mt_to - cmp.volume_mt_from
-      : null;
-  setSigned(els.cmpVariance, variance, { card: els.cmpVarianceCard });
-  setSigned(els.cmpGrowth, cmp.growth_rate_pct, {
-    asPercent: true,
-    card: els.cmpGrowthCard,
+  const compareYear = refYear;
+  const compareParams = (flow) => ({
+    ...base,
+    flow: [flow],
+    metric: "quantity_mt",
+    data_family: [tradeDataFamily()],
+    year_from: Math.max(yearBounds.min, compareYear - 1),
+    year_to: compareYear,
   });
 
-  if (kpi.top_crop && els.priorityCropsTrack) {
-    renderPriorityCropCards([
-      {
-        crop_group: kpi.top_crop.crop_subtype,
-        volume_mt_avg: kpi.top_crop.volume_sum,
-        share_pct: kpi.top_crop.share_pct,
-      },
+  const partnerBase = {
+    ...base,
+    metric: "value_usd",
+    data_family: [tradeDataFamily()],
+    year: compareYear,
+    limit: 8,
+  };
+  const rankParams = (flow, metric) => ({
+    ...base,
+    flow: [flow],
+    metric,
+    data_family: [tradeDataFamily()],
+    year: compareYear,
+    group_by: "crop_subtype",
+    limit: 8,
+  });
+  const [ecoImp, ecoExp, rankImpQty, rankExpQty, rankImpUsd, rankExpUsd, partnersImp, partnersExp] =
+    await Promise.all([
+      api(`/api/series-by-ecosystem?${qs(compareParams("import"))}`),
+      api(`/api/series-by-ecosystem?${qs(compareParams("export"))}`),
+      api(`/api/trade-ranking?${qs(rankParams("import", "quantity_mt"))}`),
+      api(`/api/trade-ranking?${qs(rankParams("export", "quantity_mt"))}`),
+      api(`/api/trade-ranking?${qs(rankParams("import", "value_usd"))}`),
+      api(`/api/trade-ranking?${qs(rankParams("export", "value_usd"))}`),
+      api(`/api/by-partner?${qs({ ...partnerBase, flow: ["import"] })}`),
+      api(`/api/by-partner?${qs({ ...partnerBase, flow: ["export"] })}`),
     ]);
-  }
 
-  const points = (series.points || []).filter(
-    (p) => Number(p.year) >= year_from && Number(p.year) <= year_to
+  const composeSub = document.getElementById("tradeComposeSub");
+  if (composeSub) composeSub.textContent = `Year ${compareYear} · agricultural GRT groups only`;
+  renderTradeRankBarChart(tradeImportQtyChart, rankImpQty.rows, { flowKey: "import" });
+  renderTradeRankBarChart(tradeExportQtyChart, rankExpQty.rows, { flowKey: "export" });
+  renderTradeRankBarChart(tradeImportUsdChart, rankImpUsd.rows, { flowKey: "import" });
+  renderTradeRankBarChart(tradeExportUsdChart, rankExpUsd.rows, { flowKey: "export" });
+  const partnerSub = document.getElementById("partnerChartsSub");
+  if (partnerSub) partnerSub.textContent = `Year ${compareYear} · FOB (USD) · top partners`;
+  renderTradePartnerBarChart(tradePartnerImportChart, partnersImp.rows, compareYear, "Import", {
+    flowKey: "import",
+  });
+  renderTradePartnerBarChart(tradePartnerExportChart, partnersExp.rows, compareYear, "Export", {
+    flowKey: "export",
+  });
+
+  const tableSub = document.getElementById("ecosystemVolumeTableSub");
+  if (tableSub) {
+    tableSub.textContent = `${compareYear} vs ${Math.max(yearBounds.min, compareYear - 1)} · GRT · MT`;
+  }
+  renderVolumeCompareTable({
+    latestYear: compareYear,
+    points: ecoImp.points || [],
+    nameKey: "crop_subtype",
+    sortTableKey: "ecosystemVolume",
+    tbodyEl: document.getElementById("tradeImportTableBody"),
+    emptyMessage: "No import commodity data for the current filters.",
+    rowClassFor: () => "eco-other",
+    topN: getEcosystemVolumeTopN(),
+    topNLabel: "commodities",
+    onAfterRender: () => {},
+  });
+  if (!tableSortState.tradeExportVolume) {
+    tableSortState.tradeExportVolume = { key: "latest", dir: "desc" };
+  }
+  renderVolumeCompareTable({
+    latestYear: compareYear,
+    points: ecoExp.points || [],
+    nameKey: "crop_subtype",
+    sortTableKey: "tradeExportVolume",
+    tbodyEl: document.getElementById("tradeExportTableBody"),
+    emptyMessage: "No export commodity data for the current filters.",
+    rowClassFor: () => "eco-other",
+    topN: getEcosystemVolumeTopN(),
+    topNLabel: "commodities",
+    onAfterRender: () => {},
+  });
+  const scopeNote =
+    "Agricultural GRT commodity groups only (PSA allowlist). Non-agricultural merchandise groups are excluded.";
+  dashboardSnapshot = {
+    generatedAt: Date.now(),
+    tradeGrt: true,
+    year_from,
+    year_to,
+    refYear: compareYear,
+    qtyDual,
+    usdDual,
+    phpDual,
+    rankImpQty: rankImpQty.rows || [],
+    rankExpQty: rankExpQty.rows || [],
+    rankImpUsd: rankImpUsd.rows || [],
+    rankExpUsd: rankExpUsd.rows || [],
+    agriculturalScopeNote: scopeNote,
+  };
+  signalPreviewReady();
+}
+
+function buildTradeGrtSmartAnalysisModel(snapshot) {
+  if (!snapshot?.tradeGrt) return null;
+  const { year_from: yearFrom, year_to: yearTo } = snapshot;
+  const qty = snapshot.qtyDual || {};
+  const usd = snapshot.usdDual || {};
+  const generatedAt = new Date();
+  const takeaways = [];
+  const qtySummary = buildDualFlowTrendSummary(
+    qty.import || [],
+    qty.export || [],
+    yearFrom,
+    yearTo,
+    "MT"
   );
-  trendChart.data.labels = points.map((p) => p.year);
-  trendChart.data.datasets = [
-    {
-      label: `${tradeMetricNoun()} (${tradeMetricUnit()})`,
-      data: points.map((p) => numericChartValue(p.volume_mt)),
-      borderColor: "rgba(48, 94, 192, 1)",
-      backgroundColor: "rgba(48, 94, 192, 0.12)",
-      fill: true,
-      tension: 0.25,
-      ...brokenLineOptions(),
-    },
-  ];
-  updateChart(trendChart);
-  if (els.trendChartSub) {
-    els.trendChartSub.textContent = `${tradeFlowValue()} · ${tradeMetricNoun()} (${tradeMetricUnit()}) · ${year_from}–${year_to}`;
+  const usdSummary = buildDualFlowTrendSummary(
+    usd.import || [],
+    usd.export || [],
+    yearFrom,
+    yearTo,
+    "USD"
+  );
+  takeaways.push(snapshot.agriculturalScopeNote || "Agricultural commodity groups only.");
+  if (qtySummary) takeaways.push(qtySummary);
+  if (usdSummary) takeaways.push(usdSummary);
+  const topImp = (snapshot.rankImpQty || [])[0];
+  const topExp = (snapshot.rankExpQty || [])[0];
+  if (topImp?.name) {
+    takeaways.push(`Largest import group by quantity in ${snapshot.refYear}: ${topImp.name}.`);
   }
-
-  if (volumeGrowthChart && series.points) {
-    const growthLabels = [];
-    const growthValues = [];
-    const ordered = [...(series.points || [])].sort((a, b) => Number(a.year) - Number(b.year));
-    for (let i = 1; i < ordered.length; i += 1) {
-      const prev = numericChartValue(ordered[i - 1].volume_mt);
-      const cur = numericChartValue(ordered[i].volume_mt);
-      if (prev == null || cur == null || prev === 0) continue;
-      growthLabels.push(ordered[i].year);
-      growthValues.push(((cur - prev) / Math.abs(prev)) * 100);
-    }
-    volumeGrowthChart.data.labels = growthLabels;
-    volumeGrowthChart.data.datasets = [
+  if (topExp?.name) {
+    takeaways.push(`Largest export group by quantity in ${snapshot.refYear}: ${topExp.name}.`);
+  }
+  return {
+    mode: "trade_grt",
+    title: CONFIG.title || "Agricultural Commodity Trade Dashboard",
+    slug: CONFIG.slug || "agri-trade",
+    crop: "Agricultural GRT commodity groups",
+    generatedAt,
+    generatedLabel: generatedAt.toLocaleString("en-PH", { dateStyle: "medium", timeStyle: "short" }),
+    scope: getActiveFilterScope(),
+    headline: `Agricultural trade (GRT) from ${yearFrom} to ${yearTo} under the current filters.`,
+    headlineSentiment: "neutral",
+    headlineSentimentLabel: "Snapshot",
+    performanceStats: [
       {
-        label: "YoY growth %",
-        data: growthValues,
-        backgroundColor: growthValues.map((v) =>
-          v >= 0 ? "rgba(46, 125, 50, 0.75)" : "rgba(198, 40, 40, 0.75)"
-        ),
+        label: "Data scope",
+        value: "Ag GRT only",
+        meta: `${snapshot.rankImpQty?.length ? "Import" : ""}${snapshot.rankExpQty?.length ? " · Export" : ""} groups ranked`,
       },
-    ];
-    updateChart(volumeGrowthChart);
-  }
-
-  renderTradePartnerChart(partners.rows || [], partnerYear);
+    ],
+    takeaways: takeaways.slice(0, 8),
+    sourceNote:
+      "Source: PSA OpenSTAT — Philippine Imports/Exports by Commodity Group (GRT), 2000–2025. Only agricultural commodity groups in the DA allowlist; electronics, minerals, and other non-ag merchandise are excluded.",
+    pdfFooter: "Data Analytics Platform (PSA OpenSTAT)",
+  };
 }
 
 function isQuarterGrain() {
@@ -1171,7 +1805,12 @@ const tableSortState = {
   regionEcosystem: { key: "total", dir: "desc" },
   provinceVolume: { key: "latest", dir: "desc" },
 };
-let yearBounds = { min: 1990, max: 2026 };
+/** Default year-range end cap for all dashboards (filter slider + initial selection). */
+/** Default end year for the range slider (users can extend up to yearBounds.max from the API). */
+const DEFAULT_YEAR_TO = 2025;
+let yearBounds = { min: 1990, max: DEFAULT_YEAR_TO };
+/** Full PSA year span in the database (forecast training uses this, not the year slider). */
+let yearDataBounds = { min: 1990, max: DEFAULT_YEAR_TO };
 let yearRefreshTimer = null;
 let activeYearThumb = "to";
 
@@ -1248,6 +1887,39 @@ function syncMultiSelectSummary(groupEl) {
   summary.textContent = `${selected.length} selected`;
 }
 
+function clearTradeFilterMultiSelectPanel(panel) {
+  if (!panel) return;
+  panel.classList.remove("is-fixed-panel");
+  panel.style.left = "";
+  panel.style.top = "";
+  panel.style.width = "";
+  panel.style.maxHeight = "";
+}
+
+function layoutTradeFilterMultiSelectPanel(groupEl, panel) {
+  if (!filtersTopLayout() || !groupEl || !panel) return;
+  const toggle = groupEl.querySelector(".multi-select-toggle");
+  if (!toggle) return;
+  const rect = toggle.getBoundingClientRect();
+  const gap = 6;
+  const margin = 8;
+  const spaceBelow = window.innerHeight - rect.bottom - margin;
+  const spaceAbove = rect.top - margin;
+  const preferBelow = spaceBelow >= 160 || spaceBelow >= spaceAbove;
+  const maxHeight = Math.min(320, preferBelow ? spaceBelow - gap : spaceAbove - gap);
+  panel.classList.add("is-fixed-panel");
+  panel.style.width = `${Math.min(rect.width, window.innerWidth - margin * 2)}px`;
+  panel.style.left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - rect.width - margin))}px`;
+  panel.style.maxHeight = `${Math.max(120, maxHeight)}px`;
+  if (preferBelow) {
+    panel.style.top = `${rect.bottom + gap}px`;
+    groupEl.classList.remove("multi-select-drop-up");
+  } else {
+    panel.style.top = `${Math.max(margin, rect.top - gap - Math.max(120, maxHeight))}px`;
+    groupEl.classList.add("multi-select-drop-up");
+  }
+}
+
 function setMultiSelectOpen(groupEl, open) {
   if (!groupEl) return;
   const panel = groupEl.querySelector(".multi-select-panel");
@@ -1255,12 +1927,18 @@ function setMultiSelectOpen(groupEl, open) {
   groupEl.classList.toggle("is-open", open);
   if (panel) panel.hidden = !open;
   if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
-  if (open && isMultiSelectSearchable(groupEl)) {
+  if (open) {
+    if (filtersTopLayout()) {
+      requestAnimationFrame(() => layoutTradeFilterMultiSelectPanel(groupEl, panel));
+    }
+    if (isMultiSelectSearchable(groupEl)) {
+      resetMultiSelectSearch(groupEl);
+      const searchInput = groupEl.querySelector(".multi-select-search-input");
+      requestAnimationFrame(() => searchInput?.focus());
+    }
+  } else {
     resetMultiSelectSearch(groupEl);
-    const searchInput = groupEl.querySelector(".multi-select-search-input");
-    requestAnimationFrame(() => searchInput?.focus());
-  } else if (!open) {
-    resetMultiSelectSearch(groupEl);
+    if (filtersTopLayout()) clearTradeFilterMultiSelectPanel(panel);
   }
 }
 
@@ -2246,7 +2924,7 @@ function geoParams() {
 }
 
 function defaultYearTo() {
-  return yearBounds.max;
+  return Math.min(yearBounds.max, DEFAULT_YEAR_TO);
 }
 
 function getYearRange() {
@@ -2326,6 +3004,18 @@ function setYearRange(from, to, { silent = false } = {}) {
   if (!silent) markActiveFilterIcons();
 }
 
+function forecastHistoryParams(extra = {}) {
+  return {
+    dataset: DATASET,
+    year_from: yearDataBounds.min,
+    year_to: yearDataBounds.max,
+    ...multiFilterParams(),
+    ...geoParams(),
+    ...cropParams(),
+    ...extra,
+  };
+}
+
 function commonParams(extra = {}) {
   const params = {
     dataset: DATASET,
@@ -2335,7 +3025,7 @@ function commonParams(extra = {}) {
     ...cropParams(),
     ...extra,
   };
-  if (isTradeMode()) {
+  if (isTradeMode() && !tradeDualView()) {
     Object.assign(params, tradeExtraParams());
   }
   if (IS_MULTI_CROP) {
@@ -2383,13 +3073,26 @@ function populateSpeciesOptions({ preserve = true } = {}) {
   const seen = new Set();
   for (const crop of cropMeta) {
     if (isTradeMode()) {
-      if (tradeDataFamily() === "sua_annual" && crop.crop_group === "Trade") continue;
-      if (tradeDataFamily() === "imt_pcg" && crop.crop_group !== "Trade") continue;
-      if (selectedSubs.length && !selectedSubs.includes(crop.crop_group)) continue;
+      if (crop.crop_group === "Non-food") continue;
+      if (tradeDualView()) {
+        const fam = tradeDataFamily();
+        if (fam === "imt_monthly") {
+          if (!String(crop.crop_group || "").startsWith("HS ")) continue;
+        } else if (crop.crop_group !== "Trade") continue;
+      } else {
+        if (crop.crop_group === "Trade") continue;
+        const fam = tradeDataFamily();
+        if (fam === "imt_monthly") {
+          if (!String(crop.crop_group || "").startsWith("HS ")) continue;
+        } else if (fam === "imt_pcg" && crop.crop_group !== "Trade") continue;
+      }
+      if (!tradeDualView() && selectedSubs.length && !selectedSubs.includes(crop.crop_group)) continue;
       const name = crop.crop_subtype;
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      groups.push(name);
+      const equiv = (crop.commodity_equivalent || "").trim();
+      const label = equiv ? `${name} · AHTN ${equiv}` : name;
+      groups.push({ value: name, label });
       continue;
     }
     if (selectedSubs.length && !selectedSubs.includes(crop.crop_subtype)) continue;
@@ -2400,13 +3103,21 @@ function populateSpeciesOptions({ preserve = true } = {}) {
     seen.add(name);
     groups.push(name);
   }
-  groups.sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }));
+  const tradeCropEntries = isTradeMode() && groups.length && typeof groups[0] === "object";
+  if (tradeCropEntries) {
+    groups.sort((a, b) =>
+      String(a.value).localeCompare(String(b.value), "en", { sensitivity: "base" })
+    );
+  } else {
+    groups.sort((a, b) => String(a).localeCompare(String(b), "en", { sensitivity: "base" }));
+  }
   CONFIG.subtypes = groups.map((g, i) => ({
-    value: g,
-    label: g,
+    value: tradeCropEntries ? g.value : g,
+    label: tradeCropEntries ? g.label : g,
     color: CROP_PALETTE[i % CROP_PALETTE.length],
   }));
-  const previous = preserve ? checkedValues(els.crop) : defaultCropSelection(groups);
+  const groupValues = tradeCropEntries ? groups.map((g) => g.value) : groups;
+  const previous = preserve ? checkedValues(els.crop) : defaultCropSelection(groupValues);
   fillMultiSelectOptions(els.crop, groups, { preserve: false, checkAll: false });
   const keep = previous.filter((name) => groups.includes(name));
   setCheckedValues(els.crop, keep.length ? keep : defaultCropSelection(groups));
@@ -3496,7 +4207,7 @@ function renderEcosystemVolumeTable(latestYear, points) {
     emptyMessage: `No ${seriesDimNoun()} data for the current filters.`,
     rowClassFor: ecosystemRowClass,
     topN,
-    topNLabel: IS_MULTI_CROP ? CONFIG.groupPlural || "crops" : null,
+    topNLabel: IS_MULTI_CROP ? CONFIG.groupPlural || (isTradeMode() ? "commodities" : "crops") : null,
     onAfterRender: syncEcosystemVolumeTableLayout,
   });
 }
@@ -4719,6 +5430,26 @@ function formatUpdatedAt(iso) {
   return { day, time, iso: date.toISOString() };
 }
 
+function datasetDbReady(health) {
+  const datasets = health?.datasets;
+  if (datasets && DATASET in datasets) {
+    return Boolean(datasets[DATASET]?.ready);
+  }
+  if (DATASET === "palay_corn") {
+    return Boolean(health?.db_exists);
+  }
+  return false;
+}
+
+function showDashboardLoadError(message) {
+  const text = message || "Dashboard data could not be loaded.";
+  console.error(text);
+  if (els.trendChartSub) {
+    els.trendChartSub.textContent = text;
+    els.trendChartSub.classList.add("is-error");
+  }
+}
+
 function renderStatus(state) {
   const status = state.status || "idle";
   const running = status === "running";
@@ -4767,8 +5498,22 @@ async function loadMeta() {
   const years = meta.years || [];
   yearBounds = {
     min: years.length ? years[0] : 1990,
-    max: years.length ? years[years.length - 1] : 2026,
+    max: years.length ? years[years.length - 1] : DEFAULT_YEAR_TO,
   };
+  if (
+    isTradeMode() &&
+    tradeDualView() &&
+    Array.isArray(meta.grt_sources) &&
+    meta.grt_sources.length
+  ) {
+    if (meta.grt_year_min != null) {
+      yearBounds.min = Math.max(yearBounds.min, meta.grt_year_min);
+    }
+    if (meta.grt_year_max != null) {
+      yearBounds.max = Math.min(yearBounds.max, meta.grt_year_max);
+    }
+  }
+  yearDataBounds = { min: yearBounds.min, max: yearBounds.max };
   buildYearScale();
   setYearRange(yearBounds.min, defaultYearTo(), { silent: true });
 
@@ -4795,13 +5540,8 @@ async function loadMeta() {
         subtypes = [
           ...new Set(
             (meta.crops || [])
-              .filter((c) =>
-                tradeDataFamily() === "sua_annual"
-                  ? c.crop_group && c.crop_group !== "Trade"
-                  : c.crop_group === "Trade" || !c.crop_group
-              )
               .map((c) => c.crop_group)
-              .filter(Boolean)
+              .filter((g) => g && g !== "Trade" && g !== "Non-food")
           ),
         ];
       } else {
@@ -4817,7 +5557,7 @@ async function loadMeta() {
       subtypes.sort((a, b) => String(a).localeCompare(String(b)));
       fillMultiSelectOptions(els.subsector, subtypes, { preserve: false, checkAll: true });
       const sectorField = document.getElementById("tradeSectorField");
-      if (sectorField && isTradeMode() && subtypes.length > 1) {
+      if (sectorField && isTradeMode() && !tradeDualView() && subtypes.length > 1) {
         sectorField.removeAttribute("hidden");
       }
     }
@@ -6368,6 +7108,34 @@ const barValueLabelsPlugin = {
   },
 };
 
+const tradeHorizValueLabelsPlugin = {
+  id: "tradeHorizValueLabels",
+  afterDatasetsDraw(chart, _args, options) {
+    if (!options?.enabled || chart.options?.indexAxis !== "y") return;
+    const dataset = chart.data.datasets?.[0];
+    if (!dataset) return;
+    const meta = chart.getDatasetMeta(0);
+    const { ctx } = chart;
+    const formatter = options.formatter || ((v) => String(v));
+    ctx.save();
+    ctx.font = options.font || "600 10px Roboto, sans-serif";
+    ctx.fillStyle = options.color || "rgba(12, 26, 98, 0.78)";
+    ctx.textBaseline = "middle";
+    meta.data.forEach((bar, index) => {
+      if (!bar || bar.skip) return;
+      const value = dataset.data[index];
+      if (value == null || Number.isNaN(Number(value))) return;
+      const label = formatter(Number(value), index);
+      if (!label) return;
+      const { x, y, base } = bar.getProps(["x", "y", "base"], true);
+      const endX = Math.max(x, base);
+      ctx.textAlign = "left";
+      ctx.fillText(label, endX + 6, y);
+    });
+    ctx.restore();
+  },
+};
+
 if (typeof Chart !== "undefined") {
   try {
     Chart.register(progressiveLineRevealPlugin);
@@ -6389,6 +7157,11 @@ if (typeof Chart !== "undefined") {
   } catch (_err) {
     // already registered
   }
+  try {
+    Chart.register(tradeHorizValueLabelsPlugin);
+  } catch (_err) {
+    // already registered
+  }
 }
 
 function ensureCharts() {
@@ -6396,6 +7169,8 @@ function ensureCharts() {
   const tick = { color: "#4a5578", font: { size: 11, family: "Roboto" } };
 
   if (!trendChart) {
+    const trendCanvas = document.getElementById("trendChart");
+    if (!trendCanvas) return;
     const overlayTrend = wantsVolumeOverlay();
     const volumeOnly = CONFIG.showAreaYield === false && !overlayTrend;
     const axisTitle = {
@@ -6403,7 +7178,7 @@ function ensureCharts() {
       color: "#5f735f",
       font: { size: 11, family: "Roboto", weight: "500" },
     };
-    trendChart = new Chart(document.getElementById("trendChart"), {
+    trendChart = new Chart(trendCanvas, {
       type: volumeOnly ? "line" : "bar",
       data: { labels: [], datasets: [] },
       options: {
@@ -6636,7 +7411,7 @@ function ensureCharts() {
                   lines.push(
                     `${seriesNoun} (${prevYear != null ? prevYear : "prior"}): ${formatMt(previous)}`
                   );
-                  lines.push(`Variance: ${formatMt(variance, { signed: true })}`);
+                  lines.push(`Difference: ${formatMt(variance, { signed: true })}`);
                   return lines;
                 },
               },
@@ -7139,7 +7914,9 @@ function updateComparisonLabels(cmp) {
   const yFrom = cmp.year_from;
   const title = document.getElementById("productionComparisonLabel");
   if (title && yTo != null && yFrom != null) {
-    title.textContent = `${isPriceMode() ? metricTitle() : "Production"} · ${yTo} vs ${yFrom}`;
+    title.textContent = isTradeMode()
+      ? `${yTo} vs ${yFrom}`
+      : `${isPriceMode() ? metricTitle() : "Production"} · ${yTo} vs ${yFrom}`;
   }
   const toLabel = root.querySelector('[data-cmp-year="to"]');
   const fromLabel = root.querySelector('[data-cmp-year="from"]');
@@ -7151,10 +7928,12 @@ function updateComparisonLabels(cmp) {
   }
 }
 
-function renderPriorityCropCards(rows) {
+function renderPriorityCropCards(rows, { trackId = "priorityCropsTrack", updateLatestGroups = true } = {}) {
   const priorityRows = rows || [];
-  latestPriorityCropGroups = priorityRows.map((r) => r.crop_group);
-  const track = document.getElementById("priorityCropsTrack");
+  if (updateLatestGroups) {
+    latestPriorityCropGroups = priorityRows.map((r) => r.crop_group);
+  }
+  const track = document.getElementById(trackId);
   if (track) {
     const topN = CONFIG.priorityCropTopN || 3;
     const items = priorityRows.slice(0, topN);
@@ -7169,10 +7948,12 @@ function renderPriorityCropCards(rows) {
           isPriceMode() || row.share_pct == null
             ? isPriceMode()
               ? "Highest average farmgate price"
-              : "No share of total"
+              : isTradeMode()
+                ? "Share not available"
+                : "No share of total"
             : `<span class="score-meta-emphasis">${escapeHtml(
                 fmt.score(row.share_pct, { compact: false })
-              )}%</span> of total production`;
+              )}%</span> of ${isTradeMode() ? "total trade" : "total production"}`;
         return `<article class="score-card" data-priority-crop="${escapeAttr(row.crop_group)}">
       <span class="score-label"><span class="score-label-rank" aria-hidden="true">#${i + 1}</span> ${escapeHtml(
           row.crop_group
@@ -7217,7 +7998,12 @@ function renderPriorityCropCards(rows) {
 async function refreshDashboard() {
   const refreshSeq = ++dashboardRefreshSeq;
   if (isTradeMode()) {
-    await refreshTradeDashboard();
+    try {
+      await refreshTradeDashboard();
+    } catch (err) {
+      console.error("Trade dashboard refresh failed:", err);
+      showDashboardLoadError(err.message);
+    }
     return;
   }
   if (hasCommodityBoard() && !selectedFarmgateCommodity) {
@@ -7565,9 +8351,7 @@ async function pollRefreshStatus() {
     renderStatus(state);
     if (state.status === "ok") {
       const health = await api("/api/health");
-      const datasetHealth = health.datasets?.[DATASET];
-      const dbReady = datasetHealth?.ready ?? health.db_exists;
-      if (!dbReady) return;
+      if (!datasetDbReady(health)) return;
       clearInterval(pollTimer);
       pollTimer = null;
       await loadMeta();
@@ -7801,7 +8585,7 @@ function applyDashboardConfig() {
 
   const dimLabel = seriesDimLabel();
   const ecoVolTitle = document.getElementById("ecosystemVolumeTitle");
-  if (ecoVolTitle) {
+  if (ecoVolTitle && !isTradeMode()) {
     if (IS_MULTI_CROP) {
       const plural = String(CONFIG.groupPlural || `${dimLabel}s`);
       const pluralTitle = plural.charAt(0).toUpperCase() + plural.slice(1);
@@ -8607,6 +9391,9 @@ function buildFarmgateSmartAnalysisModel(snapshot) {
 function buildSmartAnalysisModel(snapshot) {
   if (!snapshot) return null;
   if (isPriceMode()) return buildFarmgateSmartAnalysisModel(snapshot);
+  if (snapshot.tradeGrt || (isTradeMode() && tradeDualView())) {
+    return buildTradeGrtSmartAnalysisModel(snapshot);
+  }
 
   const scope = getActiveFilterScope();
   const kpi = snapshot.kpi || {};
@@ -8677,7 +9464,7 @@ function buildSmartAnalysisModel(snapshot) {
         { label: String(cmp.year_to), value: formatMt(cmp.volume_mt_to), meta: "Latest year" },
         { label: String(cmp.year_from), value: formatMt(cmp.volume_mt_from), meta: "Previous year" },
         {
-          label: "Variance",
+          label: "Difference",
           value: formatMt(cmp.variance_mt, { signed: true }),
           meta: `${cmp.year_to} − ${cmp.year_from}`,
           tone: sentimentFromPct(cmp.variance_mt),
@@ -9205,28 +9992,33 @@ function renderSmartAnalysisHtml(model) {
     ? analysisList(model.takeaways, { ordered: true })
     : "";
 
+  const isTradeGrt = model.mode === "trade_grt";
   return `
-    <div class="analysis-report${model.mode === "farmgate" ? " is-farmgate-price-analysis" : ""}">
+    <div class="analysis-report${model.mode === "farmgate" ? " is-farmgate-price-analysis" : ""}${isTradeGrt ? " is-trade-grt-analysis" : ""}">
     <div class="analysis-meta-bar">
       <span>Generated ${escapeHtml(model.generatedLabel)}</span>
-      <span>${escapeHtml(model.crop)} · ${
-        model.mode === "farmgate" ? "farmgate price report" : "filter-aware report"
+      <span>${escapeHtml(model.crop || "")} · ${
+        model.mode === "farmgate"
+          ? "farmgate price report"
+          : isTradeGrt
+            ? "agricultural trade (GRT)"
+            : "filter-aware report"
       }</span>
     </div>
     <div class="analysis-scope">${scopeChips}</div>
     ${analysisSection("Executive summary", performanceBody, { accent: true })}
-    ${model.mode === "farmgate" ? "" : analysisSection(model.yoy?.title || "Year-over-year", yoyBody)}
-    ${analysisSection(model.trend?.title || "Trend", trendBody)}
-    ${model.mode === "farmgate" ? "" : analysisSection(model.enso?.title || "El Niño / La Niña relativity", ensoBody)}
-    ${analysisSection(model.growthPattern?.title || "Year-on-year growth pattern", growthBody)}
+    ${model.mode === "farmgate" || isTradeGrt ? "" : analysisSection(model.yoy?.title || "Year-over-year", yoyBody)}
+    ${isTradeGrt ? "" : analysisSection(model.trend?.title || "Trend", trendBody)}
+    ${model.mode === "farmgate" || isTradeGrt ? "" : analysisSection(model.enso?.title || "El Niño / La Niña relativity", ensoBody)}
+    ${isTradeGrt ? "" : analysisSection(model.growthPattern?.title || "Year-on-year growth pattern", growthBody)}
     ${model.seasonality ? analysisSection(model.seasonality.title, seasonalityBody) : ""}
     ${model.priceVolume ? analysisSection(model.priceVolume.title, priceVolumeBody) : ""}
-    ${analysisSection(model.priorityCrops?.title || "Priority crops", priorityCropsBody)}
-    ${analysisSection(model.topCrops?.title || "Top crops", topCropsBody)}
-    ${analysisSection(model.ecosystem?.title || "Ecosystem mix", ecosystemBody)}
-    ${analysisSection(model.regions?.title || "Regional leaders", regionBody)}
-    ${analysisSection(model.provinces?.title || "Provincial leaders", provinceBody)}
-    ${analysisSection("Key takeaways", takeawaysBody, { accent: true })}
+    ${isTradeGrt ? "" : analysisSection(model.priorityCrops?.title || "Priority crops", priorityCropsBody)}
+    ${isTradeGrt ? "" : analysisSection(model.topCrops?.title || "Top crops", topCropsBody)}
+    ${isTradeGrt ? "" : analysisSection(model.ecosystem?.title || "Ecosystem mix", ecosystemBody)}
+    ${isTradeGrt ? "" : analysisSection(model.regions?.title || "Regional leaders", regionBody)}
+    ${isTradeGrt ? "" : analysisSection(model.provinces?.title || "Provincial leaders", provinceBody)}
+    ${analysisSection(isTradeGrt ? "Trade insights" : "Key takeaways", takeawaysBody, { accent: true })}
     <p class="analysis-source">${escapeHtml(model.sourceNote)}</p>
     </div>
   `;
@@ -10099,7 +10891,7 @@ function serverHorizonToPeriod(h, historicalRows, metricKey, metricLabel) {
 }
 
 function forecastQuarterlyApiParams(method, cropSubtype = null) {
-  const params = { ...commonParams(), method };
+  const params = { ...forecastHistoryParams(), method };
   if (cropSubtype) {
     params.crop_subtype = [cropSubtype];
   }
@@ -10473,11 +11265,8 @@ function aggregateQuarterlyForecastToYear(
 }
 
 async function buildChartExpandProductionForecast(displayGrain, displayPoints) {
-  let quarterlyPoints = displayPoints;
-  if (displayGrain !== "quarter") {
-    const payload = await api(`/api/series?${qs(commonParams({ grain: "quarter" }))}`);
-    quarterlyPoints = payload?.points || [];
-  }
+  const payload = await api(`/api/series?${qs(forecastHistoryParams({ grain: "quarter" }))}`);
+  const quarterlyPoints = payload?.points || [];
   const quarterlyForecastRows = await buildQuarterlyProductionForecast(quarterlyPoints);
   const historicalRows = chartExpandLastForecastSnapshot?.historicalRows || [];
   let forecastRows = quarterlyForecastRows;
@@ -10523,13 +11312,10 @@ function ecosystemForecastPointsFromRows(rows, grain, cropSubtype) {
 }
 
 async function buildChartExpandEcosystemForecast(displayGrain, displayPoints) {
-  let quarterlyPoints = displayPoints;
-  if (displayGrain !== "quarter") {
-    const payload = await api(
-      `/api/series-by-ecosystem?${qs(commonParams({ grain: "quarter" }))}`
-    );
-    quarterlyPoints = payload?.points || [];
-  }
+  const payload = await api(
+    `/api/series-by-ecosystem?${qs(forecastHistoryParams({ grain: "quarter" }))}`
+  );
+  const quarterlyPoints = payload?.points || [];
   const subtypes = [
     ...new Set(
       (displayPoints || [])
@@ -12756,7 +13542,7 @@ function growthTooltipCallbacks(grain = "year", ensoKeys = null, fullLabels = nu
             : "prior period";
       lines.push(`Production (${curLabel}): ${formatMt(current)}`);
       lines.push(`Production (${prevLabel}): ${formatMt(previous)}`);
-      lines.push(`Variance: ${formatMt(variance, { signed: true })}`);
+      lines.push(`Difference: ${formatMt(variance, { signed: true })}`);
       return lines;
     },
   };
@@ -14012,6 +14798,10 @@ function bindGalleryBackLink() {
 
 function bind() {
   applyDashboardConfig();
+  if (isTradeMode()) {
+    hideTradeGeoFilters();
+    bindTradeToggles();
+  }
   bindRawTips();
   bindSortableTables();
   bindRegionVolumeDrilldown();
@@ -14090,6 +14880,16 @@ function bind() {
     if (event.key === "Escape") closeAllMultiSelects();
   });
 
+  if (filtersTopLayout()) {
+    const tradeMain = document.querySelector("body.trade-filters-top .app-main");
+    tradeMain?.addEventListener("scroll", () => closeAllMultiSelects(), { passive: true });
+    window.addEventListener("resize", () => {
+      document.querySelectorAll("body.trade-filters-top .multi-select.is-open").forEach((groupEl) => {
+        layoutTradeFilterMultiSelectPanel(groupEl, groupEl.querySelector(".multi-select-panel"));
+      });
+    });
+  }
+
   els.ecosystemMetric?.addEventListener("change", () => {
     renderEcosystemTrendChart();
   });
@@ -14144,6 +14944,7 @@ function bind() {
   const collapseBtn = document.getElementById("sidebarCollapseBtn");
   const collapseLabel = collapseBtn?.querySelector(".sidebar-collapse-label");
   const storageKey = `${CONFIG.slug || DATASET}-dashboard-sidebar-collapsed`;
+  const useSidebarFilters = Boolean(sidebar) && !filtersTopLayout();
   bindLeaveGuards();
   bindBrandHomeLink();
   bindGalleryBackLink();
@@ -14184,6 +14985,7 @@ function bind() {
 
     requestAnimationFrame(() => {
       if (trendChart) trendChart.resize();
+      resizeTradeGrtCharts();
       if (volumeGrowthChart) volumeGrowthChart.resize();
       if (subsectorVolumeChart) subsectorVolumeChart.resize();
       if (monthSeasonalityChart) monthSeasonalityChart.resize();
@@ -14197,31 +14999,33 @@ function bind() {
     setSidebarCollapsed(!layout.classList.contains("sidebar-collapsed"));
   }
 
-  try {
-    // Always open dashboards with a collapsed filter sidebar.
-    setSidebarCollapsed(true);
-  } catch {
-    setSidebarCollapsed(true);
-  }
+  if (useSidebarFilters) {
+    try {
+      // Always open dashboards with a collapsed filter sidebar.
+      setSidebarCollapsed(true);
+    } catch {
+      setSidebarCollapsed(true);
+    }
 
-  collapseToggle?.addEventListener("click", toggleSidebarCollapsed);
-  collapseBtn?.addEventListener("click", toggleSidebarCollapsed);
+    collapseToggle?.addEventListener("click", toggleSidebarCollapsed);
+    collapseBtn?.addEventListener("click", toggleSidebarCollapsed);
 
-  document.querySelectorAll(".filter-field").forEach((field) => {
-    field.addEventListener("click", (event) => {
-      if (!sidebar?.classList.contains("is-collapsed")) return;
-      if (window.innerWidth <= 900) return;
-      event.preventDefault();
-      const focusEl =
-        field.dataset.filter === "year"
-          ? field.querySelector("#yearFrom")
-          : field.querySelector("select");
-      setSidebarCollapsed(false);
-      requestAnimationFrame(() => {
-        focusEl?.focus();
+    document.querySelectorAll(".filter-field").forEach((field) => {
+      field.addEventListener("click", (event) => {
+        if (!sidebar?.classList.contains("is-collapsed")) return;
+        if (window.innerWidth <= 900) return;
+        event.preventDefault();
+        const focusEl =
+          field.dataset.filter === "year"
+            ? field.querySelector("#yearFrom")
+            : field.querySelector("select");
+        setSidebarCollapsed(false);
+        requestAnimationFrame(() => {
+          focusEl?.focus();
+        });
       });
     });
-  });
+  }
 
   markActiveFilterIcons();
 
@@ -14240,7 +15044,7 @@ function bind() {
     document.body.classList.toggle("nav-open", open);
   }
 
-  if (menuToggle) {
+  if (useSidebarFilters && menuToggle) {
     menuToggle.addEventListener("click", () => {
       if (window.innerWidth <= 900) {
         setSidebarOpen(!sidebar.classList.contains("is-open"));
@@ -14250,28 +15054,35 @@ function bind() {
     });
     syncMenuToggleAria();
   }
-  if (backdrop) {
+  if (useSidebarFilters && backdrop) {
     backdrop.addEventListener("click", () => setSidebarOpen(false));
   }
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      if (document.querySelector(".app-modal.is-open")) return;
-      if (window.innerWidth <= 900) {
-        setSidebarOpen(false);
-      } else if (layout && !layout.classList.contains("sidebar-collapsed")) {
-        setSidebarCollapsed(true);
+  if (useSidebarFilters) {
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        if (document.querySelector(".app-modal.is-open")) return;
+        if (window.innerWidth <= 900) {
+          setSidebarOpen(false);
+        } else if (layout && !layout.classList.contains("sidebar-collapsed")) {
+          setSidebarCollapsed(true);
+        }
       }
-    }
-  });
+    });
+  }
   window.addEventListener("resize", () => {
-    if (window.innerWidth > 900) {
-      setSidebarOpen(false);
-      syncMenuToggleAria();
+    if (useSidebarFilters) {
+      if (window.innerWidth > 900) {
+        setSidebarOpen(false);
+        syncMenuToggleAria();
+      } else {
+        closeAllMultiSelects();
+      }
     } else {
       closeAllMultiSelects();
     }
     requestAnimationFrame(() => {
       if (trendChart) trendChart.resize();
+      resizeTradeGrtCharts();
       if (volumeGrowthChart) volumeGrowthChart.resize();
       if (subsectorVolumeChart) subsectorVolumeChart.resize();
       if (monthSeasonalityChart) monthSeasonalityChart.resize();
@@ -14287,8 +15098,7 @@ async function boot() {
   try {
     const health = await api("/api/health");
     renderStatus(health.refresh || {});
-    const datasetHealth = health.datasets?.[DATASET];
-    const dbReady = datasetHealth?.ready ?? health.db_exists;
+    const dbReady = datasetDbReady(health);
     if (dbReady) {
       if (PREVIEW_EMBED) {
         await Promise.all([loadMeta(), refreshDashboard()]);
@@ -14300,12 +15110,20 @@ async function boot() {
           await refreshDashboard();
         }
       }
+    } else if (isTradeMode()) {
+      const hint =
+        health.datasets && !(DATASET in health.datasets)
+          ? "Trade API is unavailable — restart the app server to load the latest code."
+          : "Trade database is not ready. Run: python -m scraping.reshape_trade";
+      renderStatus({ status: "error", message: hint, last_error: hint });
+      showDashboardLoadError(hint);
     } else {
       renderStatus({ status: "running", message: "First-time PSA fetch…" });
       pollTimer = setInterval(pollRefreshStatus, 2500);
     }
   } catch (err) {
     renderStatus({ status: "error", message: err.message, last_error: err.message });
+    showDashboardLoadError(err.message);
   }
 }
 

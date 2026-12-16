@@ -12,7 +12,6 @@ const PORTAL_PREVIEWS = [
   { href: "/dashboards/fruits", label: "Fruit Production" },
   { href: "/dashboards/fisheries", label: "Fisheries Production" },
   { href: "/dashboards/farmgate-crops", label: "Crops Farmgate Prices" },
-  { href: "/dashboards/agri-trade", label: "Agricultural Commodity Trade" },
 ];
 
 const shots = () => window.DashboardPreviewShots;

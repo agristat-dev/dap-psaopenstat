@@ -60,7 +60,6 @@ def bootstrap_db_from_csv_if_needed() -> bool:
             reshape_industrial,
             reshape_livestock,
             reshape_palay,
-            reshape_trade,
             reshape_vegetables,
         )
     except ImportError:
@@ -72,7 +71,6 @@ def bootstrap_db_from_csv_if_needed() -> bool:
         import reshape_industrial
         import reshape_livestock
         import reshape_palay
-        import reshape_trade
         import reshape_vegetables
 
     if _bootstrap_one(
@@ -147,15 +145,6 @@ def bootstrap_db_from_csv_if_needed() -> bool:
         "farmgate_livestock",
     ):
         bootstrapped.append("farmgate_livestock")
-    if _bootstrap_one(
-        reshape_trade.DB_PATH,
-        reshape_trade.FINAL_CSV,
-        lambda path: [1] if path.exists() and path.stat().st_size > 100 else [],
-        lambda _rows: reshape_trade.write_sqlite_from_final_csv(),
-        "trade",
-    ):
-        bootstrapped.append("trade")
-
     if not bootstrapped:
         return False
     _state.update(
@@ -191,9 +180,7 @@ def refresh_from_api(*, force: bool = True) -> dict:
             reshape_industrial,
             reshape_livestock,
             reshape_palay,
-            reshape_trade,
             reshape_vegetables,
-            fetch_trade,
         )
     except ImportError:
         import fetch_farmgate
@@ -211,9 +198,7 @@ def refresh_from_api(*, force: bool = True) -> dict:
         import reshape_industrial
         import reshape_livestock
         import reshape_palay
-        import reshape_trade
         import reshape_vegetables
-        import fetch_trade
 
     counts: list[str] = []
     try:
@@ -280,15 +265,6 @@ def refresh_from_api(*, force: bool = True) -> dict:
         farmgate_live = fetch_farmgate_livestock.fetch_farmgate_livestock(skip_existing=False)
         farmgate_live_count = reshape_farmgate_livestock.transform_from_csvs(farmgate_live["csv_paths"])
         counts.append(f"farmgate_livestock {farmgate_live_count:,}")
-
-        _state["message"] = "Fetching agricultural trade (SUA + IMT PCG)…"
-        _write_status()
-        try:
-            fetch_trade.fetch_trade(skip_existing=True)
-            trade_count = reshape_trade.transform_from_csvs()
-            counts.append(f"trade {trade_count:,}")
-        except Exception as trade_exc:
-            counts.append(f"trade skipped ({trade_exc})")
 
         _state.update(
             {

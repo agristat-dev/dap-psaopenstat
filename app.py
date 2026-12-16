@@ -64,8 +64,6 @@ from scraping.reshape_vegetables import (
     FINAL_CSV as VEGETABLES_CSV,
     ensure_vegetables_perf,
 )
-from scraping.reshape_trade import DB_PATH as TRADE_DB, ensure_trade_perf
-import api_trade
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
@@ -153,21 +151,6 @@ DATASETS: dict[str, dict[str, Any]] = {
         "ensure_perf": ensure_farmgate_livestock_perf,
         "value_mode": "avg",
         "board_family": "livestock_poultry",
-    },
-    "trade": {
-        "db_path": TRADE_DB,
-        "table": "trade_long",
-        "label": "Agricultural Commodity Trade",
-        "annual_table": "trade_annual",
-        "dim_prefix": "trade_dim",
-        "priority_crop_top_n": 5,
-        "ensure_perf": ensure_trade_perf,
-        "value_mode": "sum",
-        "period_grain": "year",
-        "board_family": "trade",
-        "trade_metrics": ["quantity_mt", "value_usd", "value_php"],
-        "default_trade_metric": "quantity_mt",
-        "default_flow": "import",
     },
 }
 
@@ -461,10 +444,6 @@ def refresh_now() -> dict:
 
 
 def _dataset_meta_core(conn: sqlite3.Connection, cfg: dict[str, Any]) -> dict[str, Any]:
-    if api_trade.is_trade_dataset(cfg):
-        core = api_trade.dataset_meta_trade(conn, cfg)
-        return {**core, "key": cfg["key"]}
-
     table = cfg["table"]
     dim_prefix = cfg.get("dim_prefix")
     annual_table = cfg.get("annual_table")
@@ -692,21 +671,6 @@ def series(
     grain=quarter|semester: one point per year+period from the long table.
     """
     cfg = resolve_dataset(dataset)
-    if api_trade.is_trade_dataset(cfg):
-        with db(dataset) as conn:
-            return api_trade.trade_series(
-                conn,
-                cfg,
-                year_from=year_from,
-                year_to=year_to,
-                crop_group=crop_group,
-                crop_subtype=crop_subtype,
-                flow=flow,
-                partner_country=partner_country,
-                data_family=data_family,
-                metric=metric,
-            )
-
     grain_key = (grain or "year").strip().lower()
     if grain_key not in {"year", "quarter", "semester"}:
         raise HTTPException(status_code=400, detail="grain must be year, quarter, or semester")
@@ -774,7 +738,7 @@ def series(
 _FORECAST_QUARTERLY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _FORECAST_CACHE_TTL_SEC = 600
 # Bump when forecast logic changes so stale cached warnings/values are not reused.
-_FORECAST_CACHE_VERSION = 3
+_FORECAST_CACHE_VERSION = 4
 
 
 def _forecast_quarterly_cache_key(**parts: Any) -> str:
@@ -797,10 +761,11 @@ def quarterly_forecast(
     month: Optional[list[int]] = Query(None),
 ) -> dict[str, Any]:
     """Quarterly production/area forecast (seasonal naive, ETS, or SARIMA). ENSO scaling is applied in the dashboard."""
+    # Training series always uses full history; year_from/year_to query params are ignored.
     payload = series(
         dataset=dataset,
-        year_from=year_from,
-        year_to=year_to,
+        year_from=None,
+        year_to=None,
         region=region,
         province=province,
         crop_group=crop_group,
@@ -815,8 +780,8 @@ def quarterly_forecast(
         v=_FORECAST_CACHE_VERSION,
         method=method_key,
         dataset=dataset,
-        year_from=year_from,
-        year_to=year_to,
+        year_from=None,
+        year_to=None,
         region=region,
         province=province,
         crop_group=crop_group,
@@ -1450,6 +1415,10 @@ def series_by_ecosystem(
     month: Optional[list[int]] = Query(None),
     split_by: str = Query("crop_subtype"),
     grain: str = Query("year"),
+    flow: Optional[list[str]] = Query(None),
+    partner_country: Optional[list[str]] = Query(None),
+    data_family: Optional[list[str]] = Query(None),
+    metric: Optional[str] = Query(None),
 ) -> dict[str, Any]:
     """Time series split by subtype or crop group (optional quarter/semester grain)."""
     cfg = resolve_dataset(dataset)
@@ -1540,11 +1509,6 @@ def series_by_region(
 ) -> dict[str, Any]:
     """Annual time series split by region. Farmgate prices compare latest vs previous month."""
     cfg = resolve_dataset(dataset)
-    if api_trade.is_trade_dataset(cfg):
-        raise HTTPException(
-            status_code=400,
-            detail="Use /api/series-by-partner for the trade dataset.",
-        )
     if cfg.get("value_mode") == "avg":
         table = cfg["table"]
         with db(dataset) as conn:
@@ -1647,66 +1611,6 @@ def series_by_region(
     with db(dataset) as conn:
         rows = [dict(r) for r in conn.execute(sql, params)]
     return {"points": rows}
-
-
-@app.get("/api/series-by-partner")
-def series_by_partner(
-    dataset: str = Query("trade"),
-    year_from: Optional[int] = None,
-    year_to: Optional[int] = None,
-    crop_group: Optional[list[str]] = Query(None),
-    crop_subtype: Optional[list[str]] = Query(None),
-    flow: Optional[list[str]] = Query(None),
-    partner_country: Optional[list[str]] = Query(None),
-    data_family: Optional[list[str]] = Query(None),
-    metric: Optional[str] = Query(None),
-) -> dict[str, Any]:
-    """Annual trade series split by partner country (IMT PCG; excludes national Philippines rows)."""
-    cfg = resolve_dataset(dataset)
-    if not api_trade.is_trade_dataset(cfg):
-        raise HTTPException(status_code=400, detail="series-by-partner is only for the trade dataset")
-    with db(dataset) as conn:
-        return api_trade.trade_series_by_partner(
-            conn,
-            cfg,
-            year_from=year_from,
-            year_to=year_to,
-            crop_group=crop_group,
-            crop_subtype=crop_subtype,
-            flow=flow,
-            partner_country=partner_country,
-            data_family=data_family,
-            metric=metric,
-        )
-
-
-@app.get("/api/by-partner")
-def by_partner(
-    dataset: str = Query("trade"),
-    year: int = Query(..., ge=1900, le=2100),
-    crop_group: Optional[list[str]] = Query(None),
-    crop_subtype: Optional[list[str]] = Query(None),
-    flow: Optional[list[str]] = Query(None),
-    data_family: Optional[list[str]] = Query(None),
-    metric: Optional[str] = Query(None),
-    limit: int = Query(15, ge=1, le=50),
-) -> dict[str, Any]:
-    """Top partner countries for one year (trade dashboard bar charts)."""
-    cfg = resolve_dataset(dataset)
-    if not api_trade.is_trade_dataset(cfg):
-        raise HTTPException(status_code=400, detail="by-partner is only for the trade dataset")
-    with db(dataset) as conn:
-        return api_trade.trade_by_partner(
-            conn,
-            cfg,
-            year=year,
-            crop_group=crop_group,
-            crop_subtype=crop_subtype,
-            flow=flow,
-            data_family=data_family,
-            metric=metric,
-            limit=limit,
-        )
 
 
 @app.get("/api/annual-by-region")
@@ -1975,21 +1879,6 @@ def kpis(
 ) -> dict[str, Any]:
     """Scorecard averages = period totals ÷ number of selected years."""
     cfg = resolve_dataset(dataset)
-    if api_trade.is_trade_dataset(cfg):
-        with db(dataset) as conn:
-            return api_trade.trade_kpis(
-                conn,
-                cfg,
-                year_from=year_from,
-                year_to=year_to,
-                crop_group=crop_group,
-                crop_subtype=crop_subtype,
-                flow=flow,
-                partner_country=partner_country,
-                data_family=data_family,
-                metric=metric,
-            )
-
     table = _agg_table(cfg, quarter=quarter, semester=semester, month=month)
     q_filter = quarter if table == cfg["table"] else None
     s_filter = semester if table == cfg["table"] else None
@@ -2582,12 +2471,10 @@ BROWSE_FARMGATE_DATASETS = frozenset({"farmgate", "farmgate_fisheries", "farmgat
 BROWSE_LEADING_COLUMNS = ("crop_group", "crop_subtype", "region", "province")
 BROWSE_LEADING_COLUMNS_BY_DATASET: dict[str, tuple[str, ...]] = {
     "farmgate": ("crop_subtype", "crop_group", "region", "province"),
-    "trade": ("flow", "data_family", "partner_country", "crop_group", "crop_subtype"),
 }
 BROWSE_DATASET_EXTRA_HIDDEN: dict[str, frozenset[str]] = {
     "livestock": frozenset({"crop_subtype"}),
 }
-BROWSE_TRADE_DATASETS = frozenset({"trade"})
 # Column header text for browse table + CSV/Excel export (mirrors static/assets/browse.js).
 BROWSE_DATASET_FIELD_LABELS: dict[str, dict[str, str]] = {
     "palay_corn": {
@@ -2624,15 +2511,6 @@ BROWSE_DATASET_FIELD_LABELS: dict[str, dict[str, str]] = {
     "farmgate_livestock": {
         "crop_group": "Commodity",
         "crop_subtype": "Price Source",
-    },
-    "trade": {
-        "crop_group": "Sector / group",
-        "crop_subtype": "Commodity",
-        "partner_country": "Partner country",
-        "flow": "Flow",
-        "data_family": "Data family",
-        "value_usd": "Value (USD)",
-        "value_php": "Value (PHP)",
     },
 }
 
@@ -2678,8 +2556,6 @@ def _browse_visible_columns(dataset_key: str, columns: list[str]) -> list[str]:
     hidden.update(BROWSE_DATASET_EXTRA_HIDDEN.get(dataset_key, frozenset()))
     if dataset_key in BROWSE_FARMGATE_DATASETS:
         hidden.add("area_ha")
-    if dataset_key in BROWSE_TRADE_DATASETS:
-        hidden.add("is_aggregate")
     return [col for col in columns if col not in hidden]
 
 
@@ -2727,18 +2603,6 @@ def _browse_where(
     data_family: Optional[list[str]] = None,
     q: Optional[str],
 ) -> tuple[str, list[Any]]:
-    if dataset_key in BROWSE_TRADE_DATASETS:
-        return api_trade.trade_browse_where(
-            year_from=year_from,
-            year_to=year_to,
-            crop_group=crop_group,
-            crop_subtype=crop_subtype,
-            flow=flow,
-            partner_country=partner_country,
-            data_family=data_family,
-            q=q,
-        )
-
     where, params = _filters_sql(
         year_from=year_from,
         year_to=year_to,
